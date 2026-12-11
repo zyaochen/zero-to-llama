@@ -14,7 +14,8 @@
 
 ## 版本基线
 
-- llama.cpp 主干提交 `0ec4027`（2026-10-30），发行版 `v0.8.0`（2026-10-28），ggml `0.28.0`
+- **01–22 章历史基线**：llama.cpp 主干提交 `0ec4027`（2026-10-30），发行版 `v0.8.0`（2026-10-28），ggml `0.28.0`；历史章节源码链接与行号按此锁定
+- **第 23 章及后续新基线**：llama.cpp `master` 提交 `5303dd9`（2026-12-11），发行版 `v1.1.1` / 滚动构建 `b13171`（Qwen4-35B-A3B 最早包含构建 `b12969`，PR #33626）
 - 实测机器：4 vCPU（AMD EPYC，AVX512、AVX512_VNNI、AVX512_BF16），8 GB 内存，无 GPU
 - 编译：`cmake -B build -DCMAKE_BUILD_TYPE=Release`，默认 `GGML_NATIVE=ON`、`GGML_OPENMP=ON`、`GGML_CPU_REPACK=ON`
 - 实测模型：Qwen3-0.6B，从 HF 的 bf16 权重自己转 GGUF 再量化，15 个变体
@@ -64,6 +65,7 @@
 | `20-qwen-24g/` | LCPP-20 实战：24 GB 单卡 | ledger.py 推算 Qwen3-32B 和 Qwen3.8-27B 的显存账（KV、DeltaNet 状态、草稿和 MTP、mmproj、提示缓存）和 decode 区间，27B 几何与字节走共享账本，两套启动命令，18 个回归用例 |
 | `21-deepseek-v41/` | LCPP-21 实战：DeepSeek-V4.1-Flash 装进一台机器 | plan.py 逐张量核对 ISTA GSQ-RCO 三档量化的字节，推算 Engram 懒加载、压缩 KV、路由专家上卡层数和 decode 区间（拟合社区实测扫描），96 GB 和 24 GB 两套启动命令，12 个回归用例 |
 | `22-qwen38-27b/` | LCPP-22 实战：一张卡跑 Qwen3.8-27B | plan.py 推算 16 层 softmax KV 加 48 层 Gated DeltaNet 的显存账、24 GB 单卡的量化档位与上下文上限、MTP 投机解码和 mmproj（全部是推算，没有上 GPU），两套启动命令，8 个回归用例 |
+| `23-qwen4-35b-a3b/` | LCPP-23 实战：一张卡跑 Qwen4-35B-A3B | plan.py 复用扩展后的 `common/hybrid_ledger.py`，算 `--lazy-mode auto` 磁盘 PLE 分片、QSA 主 KV + `raw|pooled` Indexer（F16 25 KiB/tok、Q8_0 13.28 KiB/tok、Q4_0 7.03 KiB/tok）、GDN 状态与 24/32/48/96 GB 单卡落点；run_32g.sh、run_24g.sh，10 个回归用例 |
 
 ## 安装依赖
 

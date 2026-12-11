@@ -8,6 +8,16 @@
     "arch_dense": "qwen35",
     "arch_moe": "qwen35moe"
   },
+  "extended_baseline": {
+    "llama_cpp_commit": "5303dd9c7b",
+    "llama_cpp_release": "v1.1.1",
+    "llama_cpp_build": "b13171",
+    "qwen4_pr": "#33626",
+    "qwen4_merge_commit": "74e7f44650",
+    "qwen4_min_build": "b12969",
+    "arch_qwen4": "qwen4exp",
+    "facts_checked_date": "2026-12-11"
+  },
   "facts_checked_date": "2026-11-11",
   "byte_unit_note": "gguf.files 与 sidecars 是发布者文件的精确字节数（HF tree API，blobs=true）；显存预算按 GiB（2^30）算，两者不互换。",
   "models": {
@@ -199,6 +209,112 @@
           "sidecars": {
             "mmproj_bf16": 902822496,
             "mmproj_f16": 899283552
+          }
+        }
+      }
+    },
+    "qwen4-35b-a3b": {
+      "role": "moe_qsa_ple",
+      "official_id": "Qwen/Qwen4-35B-A3B",
+      "official_revision": "c93e56b887",
+      "architectures": ["Qwen4ExpForConditionalGeneration"],
+      "llama_cpp_arch": "qwen4exp",
+      "min_llama_cpp_build": "b12969",
+      "ffn": "moe",
+      "native_multimodal": true,
+      "context_native": 1048576,
+      "mtp_num_hidden_layers": 1,
+      "measurement_status": "pending_gpu_measurement",
+      "geometry": {
+        "n_layer": 40,
+        "hidden_size": 2048,
+        "vocab_size": 248320,
+        "full_attention_interval": 4,
+        "kv_layers": 10,
+        "rec_layers": 30,
+        "full_attention": {
+          "n_q_heads": 16,
+          "n_kv_heads": 2,
+          "head_dim": 256,
+          "partial_rotary_dim": 64
+        },
+        "qsa_indexer": {
+          "n_q_heads": 4,
+          "n_kv_heads": 1,
+          "head_dim": 128,
+          "kpool_row": 2,
+          "compress_ratio": 4,
+          "budget": 2048,
+          "storage_note": "llama-memory-hybrid-idx.cpp:54-56 并排存 raw|pooled，宽 256 维，dtype 跟随主 KV type_k（F16 下 5 KiB/token）"
+        },
+        "deltanet": {
+          "k_heads": 16,
+          "v_heads": 32,
+          "k_head_dim": 128,
+          "v_head_dim": 128,
+          "d_state": 128,
+          "d_conv": 4,
+          "state_dtype": "float32"
+        },
+        "ple": {
+          "layer_ids": [2],
+          "ngram_size": 3,
+          "heads_per_ngram": 8,
+          "ple_conv_kernel_size": 4,
+          "ple_embed_dim": 2048,
+          "hc_count": 4,
+          "lazy_mode_default": "auto"
+        }
+      },
+      "moe": {
+        "total_params_b": 35,
+        "ple_params_b": 20.48,
+        "activated_params_b": 3,
+        "n_routed_experts": 256,
+        "n_routed_per_tok": 8,
+        "n_shared_experts": 1,
+        "expert_intermediate_size": 512,
+        "shared_expert_intermediate_size": 512,
+        "memory_warning": "3B 为每 token 激活参数；GPU 常驻权重按剔除 --lazy-mode auto 磁盘 mmap PLE 分片后的主干文件字节算。"
+      },
+      "gguf": {
+        "unsloth": {
+          "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+          "revision": "3260a77d6f",
+          "layout": "2 分片：shard 1 为主干模型（常驻），shard 2 为独立 PLE n-gram 表（--lazy-mode auto 磁盘 mmap 懒加载）",
+          "mtp_handling": "仓库提供 MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf（需等 PR #33695 合入）；标准 MTP sidecar 见 ggml-org",
+          "files": {
+            "UD-Q4_K_M": 23664328800,
+            "UD-Q4_K_XL": 24719106144,
+            "UD-Q6_K": 29186981984,
+            "Q8_0": 38232743776
+          },
+          "ple_files": {
+            "UD-Q4_K_M": 11520258240,
+            "UD-Q4_K_XL": 11520258240,
+            "UD-Q6_K": 21760487616,
+            "Q8_0": 21760487616
+          },
+          "sidecars": {
+            "mmproj_bf16": 902822144,
+            "dflash_q8_0": 431124544
+          }
+        },
+        "ggml-org": {
+          "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+          "revision": "a13293c9b6",
+          "layout": "3 分片合并计量（含 IQ4_NL PLE 表，--lazy-mode auto 下 PLE 走 mmap 懒加载不占常驻显存）",
+          "mtp_handling": "提供独立 mtp-Qwen4-35B-A3B-{BF16,Q8_0,Q4_0}.gguf sidecar，b12969+ 已合入 graph_mtp",
+          "files": {
+            "Q2_K": 27864673920,
+            "Q4_K_M": 32897838496,
+            "Q8_0": 49003965856
+          },
+          "sidecars": {
+            "mmproj_q8_0": 614194208,
+            "mtp_bf16": 3763560128,
+            "mtp_q8_0": 2006806176,
+            "mtp_q4_0": 1087188640
           }
         }
       }
