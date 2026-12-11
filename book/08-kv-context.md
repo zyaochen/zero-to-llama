@@ -347,6 +347,8 @@ GPU 上的选择会变：FA 在 GPU 上有专门的分块内核，KV 量化的�
 
 KV 装下以后，输出的每个 token 怎么从 logits 里挑出来，由采样器、语法约束和聊天模板决定，放在 LCPP-09。KV 放到 GPU 上和 MoE 专家放置在 LCPP-11，server 的 slot、prompt cache 和 --cache-reuse 在 LCPP-14。测速和 KLD 的方法回到 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)。
 
+> 💡 **2026-12 架构前沿对照（MiniMax-M4 MSA2）**：与本章讨论的 GQA、MLA 与常规 YaRN 温度缩放不同，2026 年 12 月发布的 MiniMax-M4（2.74T/66B，1M 上下文）采用 **MSA2 共享 KV 稀疏注意力**：每层 128 个 Q 头共享 1 个 256 维 KV 头，其中前 64 维做 RoPE、后 192 维不旋转且**直接复用为 Value**（避开 VO-RoPE 在低精度下的逆旋转舍入误差），68 层 FP8 下每 token 仅占 `17,408 B`（`17.0 KiB/tok`），16-token 块恰好等于 `4 KiB` NVMe 物理页；并且因为每步稀疏选中的历史 token 恒定为 `128 × 16 = 2,048` 个，YaRN 外推时**省略了注意力温度缩放**[[64]](https://arxiv.org/abs/2612.11484)。截至 2026-12-12，MiniMax-M4 权重尚未发布，llama.cpp 上游也尚未合入 MSA2 / MiniMax-M4 模型架构实现。
+
 # 参考文献
 
 按正文首次引用顺序编号，资料截至 2026 年 10 月初。
@@ -476,6 +478,8 @@ KV 装下以后，输出的每个 token 怎么从 logits 里挑出来，由采�
 [62] Liu N F, et al. Lost in the Middle: How Language Models Use Long Contexts. TACL 2024. [arXiv:2307.03172](https://arxiv.org/abs/2307.03172)
 
 [63] Hsieh C, et al. RULER: What's the Real Context Size of Your Long-Context Language Models? COLM 2024. [arXiv:2404.06654](https://arxiv.org/abs/2404.06654)
+
+[64] MiniMax Team. MiniMax-M4: Scaling Model Intelligence Under Compute Constraints. 2026-12. [arXiv:2612.11484](https://arxiv.org/abs/2612.11484)
 
 ---
 
