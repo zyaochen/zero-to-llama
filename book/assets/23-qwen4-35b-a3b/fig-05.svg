@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 580" width="1200" height="580">
+<rect x="0" y="0" width="1200" height="580" rx="16" fill="#FAFBFD" stroke="#DEE0E3" stroke-width="1" data-role="frame"/>
+<text x="40" y="58" font-size="28" fill="#1F2329" font-weight="bold" data-role="title">llama.cpp qwen4exp 四层管线：流式 PLE、4 GiB 懒加载与并排索引</text>
+<text x="40" y="92" font-size="14" fill="#646A73" data-role="subtitle">对照 llama.cpp 5303dd9（b13171）源码：conversion/qwen4exp.py、qwen4exp.cpp、llama-memory-hybrid-idx.cpp</text>
+<rect x="40" y="128" width="1120" height="88" rx="12" fill="#FFFFFF" stroke="#DEE0E3" stroke-width="1.5" data-role="layer"/>
+<text x="60" y="168.8" font-size="18" fill="#646A73" font-weight="bold">GGUF 转换</text>
+<text x="60" y="190.2" font-size="12" fill="#646A73">conversion</text>
+<rect x="227.9" y="144" width="452.1" height="56" rx="8" fill="#FFFFFF" stroke="#C9CDD4" stroke-width="1" data-role="layer-chip"/>
+<text x="453.9" y="167" font-size="14" fill="#1F2329" text-anchor="middle">LazyChunkedTensor 流式写 PLE</text>
+<text x="453.9" y="187" font-size="12" fill="#646A73" text-anchor="middle">逐片驻留内存 · FP8 保留 uint8 + .scale</text>
+<rect x="691.9" y="144" width="452.1" height="56" rx="8" fill="#FFFFFF" stroke="#C9CDD4" stroke-width="1" data-role="layer-chip"/>
+<text x="918" y="167" font-size="14" fill="#1F2329" text-anchor="middle">4 组同输入矩阵与 MTP 权重预合并</text>
+<text x="918" y="187" font-size="12" fill="#646A73" text-anchor="middle">HC_DOWN_INJECT / QKV_GATE / NEXTN_EH_PROJ</text>
+<rect x="40" y="228" width="1120" height="88" rx="12" fill="#F0F4FF" stroke="#82A7FC" stroke-width="1.5" data-role="layer"/>
+<text x="60" y="268.8" font-size="18" fill="#245BDB" font-weight="bold">懒加载与 PLE</text>
+<text x="60" y="290.2" font-size="12" fill="#646A73">Layer 2</text>
+<rect x="227.9" y="244" width="452.1" height="56" rx="8" fill="#E1EAFF" stroke="#3370FF" stroke-width="2" data-role="layer-chip"/>
+<text x="453.9" y="267" font-size="14" fill="#1F2329" font-weight="bold" text-anchor="middle">--lazy-mode auto (＞4 GiB 走 mmap)</text>
+<text x="453.9" y="287" font-size="12" fill="#646A73" text-anchor="middle">10.73–20.27 GiB 留磁盘 · --no-mmap 会静默关闭</text>
+<rect x="691.9" y="244" width="452.1" height="56" rx="8" fill="#FFFFFF" stroke="#82A7FC" stroke-width="1" data-role="layer-chip"/>
+<text x="918" y="267" font-size="14" fill="#1F2329" text-anchor="middle">signed sqrt 门控 + 扩张短卷积</text>
+<text x="918" y="287" font-size="12" fill="#646A73" text-anchor="middle">dilation=3 / hist=9 · conv_2d_dw_direct 融合</text>
+<rect x="40" y="328" width="1120" height="88" rx="12" fill="#F0FBEF" stroke="#8EE085" stroke-width="1.5" data-role="layer"/>
+<text x="60" y="368.8" font-size="18" fill="#2EA121" font-weight="bold">QSA 10 层</text>
+<text x="60" y="390.2" font-size="12" fill="#646A73">hybrid-idx</text>
+<rect x="227.9" y="344" width="452.1" height="56" rx="8" fill="#E4FAE1" stroke="#34C724" stroke-width="2" data-role="layer-chip"/>
+<text x="453.9" y="367" font-size="14" fill="#1F2329" font-weight="bold" text-anchor="middle">raw | pooled 并排 256 维缓存</text>
+<text x="453.9" y="387" font-size="12" fill="#646A73" text-anchor="middle">F16 占 5 KiB/tok · 支持增量重池化与 3-tok 尾兜底</text>
+<rect x="691.9" y="344" width="452.1" height="56" rx="8" fill="#FFFFFF" stroke="#8EE085" stroke-width="1" data-role="layer-chip"/>
+<text x="918" y="367" font-size="14" fill="#1F2329" text-anchor="middle">[TAG_HYBRID_IDX_STATE] 后缀序列化</text>
+<text x="918" y="387" font-size="12" fill="#646A73" text-anchor="middle">兼容旧读卡器 · 失败时三缓存原子回滚</text>
+<rect x="40" y="428" width="1120" height="88" rx="12" fill="#FFF5EB" stroke="#FFBA6B" stroke-width="1.5" data-role="layer"/>
+<text x="60" y="468.8" font-size="18" fill="#D46B08" font-weight="bold">MTP 与边界</text>
+<text x="60" y="490.2" font-size="12" fill="#646A73">graph_mtp</text>
+<rect x="227.9" y="444" width="452.1" height="56" rx="8" fill="#FFFFFF" stroke="#FFBA6B" stroke-width="1" data-role="layer-chip"/>
+<text x="453.9" y="467" font-size="14" fill="#1F2329" text-anchor="middle">graph_mtp 已合入主干 (b12969+)</text>
+<text x="453.9" y="487" font-size="12" fill="#646A73" text-anchor="middle">单发 [4096, 4·T] 吃四路 HC · 配 ggml-org sidecar</text>
+<rect x="691.9" y="444" width="452.1" height="56" rx="8" fill="#FFFFFF" stroke="#FFBA6B" stroke-width="1" data-role="layer-chip"/>
+<text x="918" y="467" font-size="14" fill="#1F2329" text-anchor="middle">3 个高关注 PR 截至 12-11 仍 Open</text>
+<text x="918" y="487" font-size="12" fill="#646A73" text-anchor="middle">FP8 KV #33912 · 主机 KV #33774 · DFlash2 #33695</text>
+<text x="40" y="556" font-size="12" fill="#646A73" data-role="source">来源：llama.cpp master 5303dd9 源码走读（2026-12-11）</text>
+</svg>

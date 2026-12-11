@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420">
+<rect x="0" y="0" width="1200" height="420" rx="16" fill="#FAFBFD" stroke="#DEE0E3" stroke-width="1" data-role="frame"/>
+<text x="40" y="58" font-size="28" fill="#1F2329" font-weight="bold" data-role="title">Qwen4-35B-A3B 在 llama.cpp 的四步上机与验收闭环</text>
+<text x="40" y="92" font-size="14" fill="#646A73" data-role="subtitle">先验版本与 NVMe，再离线算账与 llama-fit-params 实测，最后核日志跑冒烟</text>
+<rect x="40" y="172" width="238" height="118" rx="12" fill="#FFFFFF" stroke="#DEE0E3" stroke-width="1.5" data-role="step"/>
+<text x="60" y="212.3" font-size="18" fill="#1F2329" font-weight="bold">① 验版本与 NVMe</text>
+<text x="60" y="241.9" font-size="14" fill="#646A73">build ＞= b12969 (v1.1.1+)</text>
+<text x="60" y="263.9" font-size="14" fill="#646A73">unsloth 2-shard 放 NVMe</text>
+<rect x="334" y="172" width="238" height="118" rx="12" fill="#F0F4FF" stroke="#82A7FC" stroke-width="1.5" data-role="step"/>
+<text x="354" y="212.3" font-size="18" fill="#1F2329" font-weight="bold">② 离线算账与实测</text>
+<text x="354" y="241.9" font-size="14" fill="#646A73">plan.py 估固定项与 KV</text>
+<text x="354" y="263.9" font-size="14" fill="#646A73">llama-fit-params -fitp on</text>
+<rect x="628" y="172" width="238" height="118" rx="12" fill="#F0F4FF" stroke="#82A7FC" stroke-width="1.5" data-role="step"/>
+<text x="648" y="212.3" font-size="18" fill="#1F2329" font-weight="bold">③ 核 7 行 -v 日志</text>
+<text x="648" y="241.9" font-size="14" fill="#646A73">确认 lazy mmap 生效</text>
+<text x="648" y="263.9" font-size="14" fill="#646A73">q8_0/q4_0 KV + graph_mtp</text>
+<rect x="922" y="172" width="238" height="118" rx="12" fill="#F0FBEF" stroke="#8EE085" stroke-width="1.5" data-role="step"/>
+<text x="942" y="212.3" font-size="18" fill="#1F2329" font-weight="bold">④ 双模式冒烟验收</text>
+<text x="942" y="241.9" font-size="14" fill="#646A73">--jinja 测思考与非思考</text>
+<text x="942" y="263.9" font-size="14" fill="#646A73">核对 mmproj 读图与速度</text>
+<polyline points="284,231 318,231" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="318,225 328,231 318,237" fill="#8F959E"/>
+<polyline points="578,231 612,231" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="612,225 622,231 612,237" fill="#8F959E"/>
+<polyline points="872,231 906,231" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="906,225 916,231 906,237" fill="#8F959E"/>
+<text x="40" y="396" font-size="12" fill="#646A73" data-role="source">来源：23-qwen4-35b-a3b/plan.py、run_32g.sh、run_24g.sh</text>
+</svg>
