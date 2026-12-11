@@ -304,7 +304,30 @@ def test_json_is_valid_and_schema_version():
     with open(os.path.join(HERE, 'dual_models.json'), encoding='utf-8') as f:
         raw = json.load(f)
     assert raw['schema_version'] == 1
-    assert set(raw['models']) == {'qwen3.8-27b', 'qwen3.5-35b-a3b'}
+    assert set(raw['models']) == {'qwen3.8-27b', 'qwen3.5-35b-a3b', 'qwen4-35b-a3b'}
+    assert raw['extended_baseline']['llama_cpp_commit'].startswith('5303dd9')
+    assert raw['extended_baseline']['qwen4_min_build'] == 'b12969'
+
+
+def test_qwen4_indexer_and_lazy_ple():
+    g4 = hl.geometry(MAN, 'qwen4-35b-a3b')
+    assert g4['kv_layers'] == 10 and g4['rec_layers'] == 30
+    assert hl.kv_per_token(g4, 'f16') == 20 * KiB
+    # QSA Indexer raw|pooled 并排：10 层 x 1 头 x 128 x 2 x 2 B = 5 KiB/tok
+    assert hl.indexer_per_token(g4, 'f16') == 5 * KiB
+    assert hl.kv_total_per_token(g4, 'f16') == 25 * KiB
+    assert close(hl.kv_total_per_token(g4, 'q8_0'), 13600)
+    assert close(hl.kv_total_per_token(g4, 'q4_0'), 7200)
+    # 独立 PLE 分片不计入主干权重，但可在 ple_bytes 查到
+    assert hl.ple_bytes(MAN, 'qwen4-35b-a3b', 'unsloth', 'UD-Q4_K_M') == 11520258240
+    # 32 GiB 卡挂 UD-Q4_K_M + mmproj + mtp-Q4_0（mtp=3）
+    mtp_q4 = hl.sidecar_bytes(MAN, 'qwen4-35b-a3b', 'ggml-org', 'mtp_q4_0')
+    mc = hl.max_ctx(MAN, 'qwen4-35b-a3b', 'unsloth', 'UD-Q4_K_M',
+                    kv='q8_0', n_seq=1, mtp=3, mmproj=True,
+                    card_gib=32.0, mtp_sidecar_bytes=mtp_q4)
+    assert mc == 462592
+    # 24 GiB 卡全层上卡 UD-Q4_K_M 固定项 23.10 GiB 超出 23 GiB 预算，返回 0
+    assert hl.max_ctx(MAN, 'qwen4-35b-a3b', 'unsloth', 'UD-Q4_K_M', kv='q4_0', card_gib=24.0) == 0
 
 
 if __name__ == '__main__':

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420">
+<rect x="0" y="0" width="1200" height="420" rx="16" fill="#FAFBFD" stroke="#DEE0E3" stroke-width="1" data-role="frame"/>
+<text x="40" y="58" font-size="27" fill="#1F2329" font-weight="bold" data-role="title">同一 1M 上下文，llama.cpp F16 Indexer 并排存储让单流 KV 达 25 GiB</text>
+<text x="40" y="92" font-size="14" fill="#646A73" data-role="subtitle">10 层 QSA 主 KV + Indexer 合计每 token 字节（折合 1,048,576 token 占用 GiB）</text>
+<text x="386" y="146.9" font-size="14" fill="#1F2329" text-anchor="end">vLLM NVFP4 主 KV + FP8 Indexer (1M=5.94 GiB)</text>
+<rect x="400" y="128" width="760" height="28" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="400" y="128" width="146" height="28" rx="4" fill="#34C724" data-role="bar"/>
+<text x="554" y="146.5" font-size="13" fill="#2EA121" font-weight="bold">5.938 KiB/tok</text>
+<text x="386" y="188.9" font-size="14" fill="#1F2329" text-anchor="end">llama.cpp -ctk/-ctv q4_0 (1M=7.03 GiB)</text>
+<rect x="400" y="170" width="760" height="28" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="400" y="170" width="172.8" height="28" rx="4" fill="#34C724" data-role="bar"/>
+<text x="580.8" y="188.5" font-size="13" fill="#2EA121" font-weight="bold">7.031 KiB/tok</text>
+<text x="386" y="230.9" font-size="14" fill="#1F2329" text-anchor="end">llama.cpp -ctk/-ctv q8_0 (1M=13.28 GiB)</text>
+<rect x="400" y="212" width="760" height="28" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="400" y="212" width="326.5" height="28" rx="4" fill="#3370FF" data-role="bar"/>
+<text x="734.5" y="230.5" font-size="13" fill="#245BDB" font-weight="bold">13.281 KiB/tok</text>
+<text x="386" y="261.9" font-size="14" fill="#1F2329" text-anchor="end">SGLang BF16 主 KV + FP8 Indexer</text>
+<text x="386" y="283.9" font-size="14" fill="#1F2329" text-anchor="end">(1M=20.31 GiB)</text>
+<rect x="400" y="254" width="760" height="28" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="400" y="254" width="499.3" height="28" rx="4" fill="#BBBFC4" data-role="bar"/>
+<text x="907.3" y="272.5" font-size="13" fill="#646A73">20.313 KiB/tok</text>
+<text x="386" y="319.9" font-size="14" fill="#1F2329" text-anchor="end">llama.cpp 默认 F16 主 KV + Indexer</text>
+<text x="386" y="341.9" font-size="14" fill="#1F2329" text-anchor="end">(1M=25.00 GiB)</text>
+<rect x="400" y="312" width="760" height="28" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="400" y="312" width="614.5" height="28" rx="4" fill="#FF8800" data-role="bar"/>
+<text x="1022.5" y="330.5" font-size="13" fill="#D46B08" font-weight="bold">25 KiB/tok</text>
+<text x="40" y="396" font-size="12" fill="#646A73" data-role="source">来源：vLLM 6f7845a、SGLang 13e05b5、llama.cpp 5303dd9 源码公式</text>
+</svg>

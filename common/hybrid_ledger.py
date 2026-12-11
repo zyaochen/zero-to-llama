@@ -106,6 +106,10 @@ def geometry(manifest, model_key):
         v_head_dim=dn['v_head_dim'], d_conv=dn['d_conv'],
     )
     out['moe'] = m['moe']
+    if 'qsa_indexer' in g:
+        out['qsa_indexer'] = g['qsa_indexer']
+    if 'ple' in g:
+        out['ple'] = g['ple']
     return out
 
 
@@ -119,6 +123,30 @@ def kv_per_token(g, kv='f16'):
     if kv not in KV_BYTES:
         raise KeyError('不支持的 KV 类型 %s，可选 %s' % (kv, sorted(KV_BYTES)))
     return 2 * g['kv_layers'] * g['n_kv'] * g['head_dim'] * KV_BYTES[kv]
+
+
+def indexer_per_token(g, kv='f16'):
+    """QSA Indexer 缓存每 token 字节（llama-memory-hybrid-idx.cpp:54-56，raw|pooled 并排）。
+
+    仅带 qsa_indexer 几何的模型（如 qwen4-35b-a3b）非零；dtype 跟随主 KV type_k。
+    """
+    idx = g.get('qsa_indexer')
+    if not idx:
+        return 0
+    if kv not in KV_BYTES:
+        raise KeyError('不支持的 KV 类型 %s，可选 %s' % (kv, sorted(KV_BYTES)))
+    return g['kv_layers'] * idx['n_kv_heads'] * idx['head_dim'] * idx['kpool_row'] * KV_BYTES[kv]
+
+
+def kv_total_per_token(g, kv='f16'):
+    """主 full-attention KV 与可选 QSA Indexer 缓存之和（每 token 字节）。"""
+    return kv_per_token(g, kv) + indexer_per_token(g, kv)
+
+
+def ple_bytes(manifest, model_key, publisher, quant):
+    """分片仓库中独立 PLE n-gram 文件的精确字节（无独立分片返回 0）。"""
+    pub = manifest['models'][model_key]['gguf'][publisher]
+    return pub.get('ple_files', {}).get(quant, 0)
 
 
 def rec_per_seq(g):
@@ -196,20 +224,27 @@ def stack(manifest, model_key, publisher, quant, ctx, kv='q8_0', n_seq=1, mtp=0,
                 kv, g['kv_layers'], total_ctx, per_ctx, n_seq,
                 'kv_unified 共池' if unified else '各槽独立'),
              kv_bytes(g, ctx, kv, n_seq, unified))]
+    if g.get('qsa_indexer'):
+        idx_b = indexer_per_token(g, kv) * (per_ctx if unified else per_ctx * n_seq)
+        rows.append(('QSA Indexer 缓存 %s（raw|pooled，%d 层）' % (kv, g['kv_layers']), idx_b))
     if g['rec_layers']:
         rows.append(('DeltaNet 循环状态 x %d 槽 x %d' % (n_seq, 1 + mtp),
                      rec_total(g, n_seq, mtp)))
     rows.append(('compute buffer（假设）', compute * GiB))
     rows.append(('CUDA 上下文（假设）', cuda_ctx * GiB))
     if mmproj:
-        rows.append(('mmproj bf16', sidecar_bytes(manifest, model_key, publisher, 'mmproj_bf16')))
+        sidecars = manifest['models'][model_key]['gguf'][publisher]['sidecars']
+        mm_key = 'mmproj_bf16' if 'mmproj_bf16' in sidecars else 'mmproj_q8_0'
+        rows.append((mm_key.replace('_', ' '), sidecars[mm_key]))
     if mtp_sidecar_bytes:
         rows.append(('独立 MTP sidecar（显式传入）', mtp_sidecar_bytes))
+    ple_disk = ple_bytes(manifest, model_key, publisher, quant)
     notes = {
         'ctx_padded_total': total_ctx,
         'ctx_per_seq': per_ctx,
         'mtp_sidecar_included': bool(mtp_sidecar_bytes),
         'mtp_draft_kv_included': False,
+        'ple_lazy_disk_bytes': ple_disk,
         'assumption_items': ('compute buffer=%.2f GiB, CUDA ctx=%.2f GiB（均为假设，待上机核对）'
                              % (compute, cuda_ctx)),
     }
@@ -236,7 +271,7 @@ def max_ctx(manifest, model_key, publisher, quant, kv='q8_0', n_seq=1, mtp=0, mm
     _, fixed, _ = stack(manifest, model_key, publisher, quant, 0, kv, n_seq, mtp, mmproj,
                         cuda_ctx, compute, True, mtp_sidecar_bytes)
     room = budget(card_gib, fit_margin) - fixed
-    per_tok = kv_per_token(g, kv)
+    per_tok = kv_total_per_token(g, kv)
     if room <= 0 or per_tok <= 0:
         return 0
     cap = g['n_ctx_train']
