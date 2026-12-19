@@ -1,0 +1,19 @@
+{
+  "type": "bars",
+  "title": "三模型共存时检索仅占约 1.5 GiB，主模型与 KV 决定上限",
+  "subtitle": "16 / 24 / 32 GB 单机三模型内存分账（单位：GiB，取自 sim_local_mcp.py --scenario mem）",
+  "source": "来源：24-embedding-rerank-mcp/sim_local_mcp.py 离线推算",
+  "unit": " GiB",
+  "series": [
+    { "name": "检索双模型与运行时", "tone": "contrast" },
+    { "name": "主模型固定项", "tone": "main" },
+    { "name": "可用 KV 余量", "tone": "good" }
+  ],
+  "rows": [
+    { "label": "16G 统一内存 + 8B-Q4 (6槽)", "values": [1.97, 4.88, 7.64] },
+    { "label": "24G 单卡 + 14B-Q4 (4槽32k)", "values": [2.61, 8.63, 11.25] },
+    { "label": "24G 单卡 + 32B-Q4 (0槽越线)", "values": [2.61, 18.71, 1.17] },
+    { "label": "32G 单卡 + 32B-Q4 (3槽16k)", "values": [3.57, 18.71, 8.21] },
+    { "label": "32G 单卡 + 14B-Q6 (6槽32k)", "values": [2.61, 11.51, 16.37] }
+  ]
+}

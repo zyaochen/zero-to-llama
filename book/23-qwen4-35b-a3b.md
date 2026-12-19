@@ -510,4 +510,4 @@ Apple Silicon 统一内存（如 64 GB / 128 GB M4 Max，Metal 默认 `-ngl 99`�
 
 ---
 
-[在 Colab 里跑本章 CPU 练习](https://colab.research.google.com/github/zyaochen/zero-to-llama/blob/main/colab/23-qwen4-35b-a3b.ipynb) · 上一章：[LCPP-22｜实战｜一张卡跑 Qwen3.8-27B](./22-qwen38-27b.md) · [目录](./README.md)
+[在 Colab 里跑本章 CPU 练习](https://colab.research.google.com/github/zyaochen/zero-to-llama/blob/main/colab/23-qwen4-35b-a3b.ipynb) · 上一章：[LCPP-22｜实战｜一张卡跑 Qwen3.8-27B](./22-qwen38-27b.md) · [目录](./README.md) · 下一章：[LCPP-24｜专题｜Embedding、Rerank 与本地 Tool Calling：单机检索池与 MCP 接入](./24-embedding-rerank-mcp.md)

@@ -1,0 +1,45 @@
+{
+  "type": "graph",
+  "aspect": "wide",
+  "title": "单机本地检索与工具助手依赖三类异构模型",
+  "subtitle": "双塔向量召回、交叉编码精排与带工具约束的主生成共处一台主机",
+  "source": "来源：本文整理（llama.cpp master 5303dd9）",
+  "stages": [
+    {
+      "name": "1. 输入与本地语料",
+      "nodes": [
+        { "id": "query", "title": "用户提问", "sub": "短文本 32 至 128 tok", "tone": "base" },
+        { "id": "corpus", "title": "本地文档库", "sub": "离线切块 + HNSW Top-20", "tone": "base" }
+      ]
+    },
+    {
+      "name": "2. 双阶段检索服务",
+      "nodes": [
+        { "id": "emb", "title": "Embedding 进程", "sub": "--embedding 无持久 KV", "tone": "main" },
+        { "id": "rerank", "title": "Reranker 进程", "sub": "--reranking 精排输出 Top-5", "tone": "contrast" }
+      ]
+    },
+    {
+      "name": "3. 主生成与语法约束",
+      "nodes": [
+        { "id": "chat", "title": "主 Chat LLM", "sub": "--jinja + 持久 KV 槽", "tone": "main", "emph": true },
+        { "id": "gbnf", "title": "惰性 GBNF 采样", "sub": "工具标记触发 JSON 掩码", "tone": "good" }
+      ]
+    },
+    {
+      "name": "4. 本地工具执行",
+      "nodes": [
+        { "id": "mcp", "title": "MCP Server", "sub": "stdio 或 HTTP 本地执行", "tone": "good" }
+      ]
+    }
+  ],
+  "edges": [
+    { "from": "query", "to": "emb" },
+    { "from": "emb", "to": "rerank" },
+    { "from": "corpus", "to": "rerank" },
+    { "from": "rerank", "to": "chat", "tone": "main", "weight": "heavy" },
+    { "from": "chat", "to": "gbnf" },
+    { "from": "gbnf", "to": "mcp", "tone": "good" },
+    { "from": "mcp", "to": "chat", "label": "工具结果回填（命中前缀缓存）", "dashed": true }
+  ]
+}

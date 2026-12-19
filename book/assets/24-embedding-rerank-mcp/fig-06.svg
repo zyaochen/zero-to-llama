@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei&quot;, &quot;Noto Sans CJK SC&quot;, &quot;Source Han Sans SC&quot;, Helvetica, Arial, sans-serif" viewBox="0 0 1200 556" width="1200" height="556">
+<rect x="0" y="0" width="1200" height="556" rx="16" fill="#FAFBFD" stroke="#DEE0E3" stroke-width="1" data-role="frame"/>
+<text x="40" y="58" font-size="28" fill="#1F2329" font-weight="bold" data-role="title">前缀失配与 LRU 换入把端到端耗时放大一倍</text>
+<text x="40" y="92" font-size="14" fill="#646A73" data-role="subtitle">检索 20 篇、精排 Top-5 加 3 轮 MCP 工具调用分阶段耗时（单位：秒，sim_local_mcp.py）</text>
+<rect x="295.3" y="130" width="12" height="12" rx="3" fill="#34C724"/>
+<text x="313.3" y="141" font-size="13" fill="#646A73">检索与工具 IO</text>
+<rect x="429.1" y="130" width="12" height="12" rx="3" fill="#F54A45"/>
+<text x="447.1" y="141" font-size="13" fill="#646A73">Prefill 与 LRU 换入</text>
+<rect x="599.8" y="130" width="12" height="12" rx="3" fill="#3370FF"/>
+<text x="617.8" y="141" font-size="13" fill="#646A73">LLM Decode 与 GBNF</text>
+<text x="281.3" y="198.9" font-size="14" fill="#1F2329" text-anchor="end">24G 三常驻 + 缓存开（9.37 s）</text>
+<rect x="295.3" y="160" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="160" width="12.5" height="20" rx="4" fill="#34C724" data-role="bar"/>
+<text x="315.8" y="174.5" font-size="13" fill="#646A73">0.26 s</text>
+<rect x="295.3" y="184" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="184" width="96.8" height="20" rx="4" fill="#F54A45" data-role="bar"/>
+<text x="400" y="198.5" font-size="13" fill="#646A73">2.01 s</text>
+<rect x="295.3" y="208" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="208" width="341.8" height="20" rx="4" fill="#3370FF" data-role="bar"/>
+<text x="645.1" y="222.5" font-size="13" fill="#646A73">7.1 s</text>
+<text x="281.3" y="286.9" font-size="14" fill="#1F2329" text-anchor="end">24G Router LRU 2换（13.86 s）</text>
+<rect x="295.3" y="248" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="248" width="12.5" height="20" rx="4" fill="#34C724" data-role="bar"/>
+<text x="315.8" y="262.5" font-size="13" fill="#646A73">0.26 s</text>
+<rect x="295.3" y="272" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="272" width="312.4" height="20" rx="4" fill="#F54A45" data-role="bar"/>
+<text x="615.7" y="286.5" font-size="13" fill="#646A73">6.49 s</text>
+<rect x="295.3" y="296" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="296" width="341.8" height="20" rx="4" fill="#3370FF" data-role="bar"/>
+<text x="645.1" y="310.5" font-size="13" fill="#646A73">7.1 s</text>
+<text x="281.3" y="374.9" font-size="14" fill="#1F2329" text-anchor="end">24G 三常驻 + 缓存失配（18.95 s）</text>
+<rect x="295.3" y="336" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="336" width="12.5" height="20" rx="4" fill="#34C724" data-role="bar"/>
+<text x="315.8" y="350.5" font-size="13" fill="#646A73">0.26 s</text>
+<rect x="295.3" y="360" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="360" width="557.9" height="20" rx="4" fill="#F54A45" data-role="bar"/>
+<text x="861.2" y="374.5" font-size="13" fill="#646A73">11.59 s</text>
+<rect x="295.3" y="384" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="384" width="341.8" height="20" rx="4" fill="#3370FF" data-role="bar"/>
+<text x="645.1" y="398.5" font-size="13" fill="#646A73">7.1 s</text>
+<text x="281.3" y="462.9" font-size="14" fill="#1F2329" text-anchor="end">16G 统一内存 + 缓存开（24.75 s）</text>
+<rect x="295.3" y="424" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="424" width="49.1" height="20" rx="4" fill="#34C724" data-role="bar"/>
+<text x="352.4" y="438.5" font-size="13" fill="#646A73">1.02 s</text>
+<rect x="295.3" y="448" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="448" width="357.2" height="20" rx="4" fill="#F54A45" data-role="bar"/>
+<text x="660.5" y="462.5" font-size="13" fill="#646A73">7.42 s</text>
+<rect x="295.3" y="472" width="864.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="295.3" y="472" width="785.6" height="20" rx="4" fill="#3370FF" data-role="bar"/>
+<text x="1088.9" y="486.5" font-size="13" fill="#646A73">16.32 s</text>
+<text x="40" y="532" font-size="12" fill="#646A73" data-role="source">来源：24-embedding-rerank-mcp/sim_local_mcp.py --scenario e2e</text>
+</svg>

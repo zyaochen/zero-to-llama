@@ -1,0 +1,17 @@
+{
+  "type": "table",
+  "title": "检索前向无持久 KV 缓存，批上限由 ubatch 决定",
+  "subtitle": "llama.cpp 中自回归对话、--embedding 与 --reranking 的核心内部差异对照",
+  "source": "来源：llama.cpp 源码 src/llama-context.cpp 与 tools/server/（5303dd9）",
+  "highlight_col": 2,
+  "tone": "main",
+  "columns": ["内部机制维度", "自回归对话（默认）", "--embedding 向量", "--reranking 精排"],
+  "rows": [
+    ["持久 KV 缓存", "按 -c × -np 常驻分配", { "text": "双向编码器为 0", "tone": "good", "bold": true }, { "text": "双向编码器为 0", "tone": "good", "bold": true }],
+    ["注意力掩码", "严格因果下三角掩码", "双向全可见（或因果末位）", "双向交叉编码全可见"],
+    ["汇总头 --pooling", "none（逐 token logits）", "cls / mean / last", "rank（标量相关度分）"],
+    ["-ub 与 -b 含义", "预填分块与解码微批", "单次前向批吞吐上限", "单次最大文档对长度与批"],
+    ["-np 槽位作用", "并发共享或独享 KV 槽", "仅并发排队封装，不增 KV", "仅并发排队封装，不增 KV"],
+    ["典型误配风险", "忘开 -fa 导致 KV 无法量化", "选错 pooling 余弦失真", { "text": "-ub 小于文档长触发截断", "tone": "risk", "bold": true }]
+  ]
+}
