@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/05-ggml-graph](../05-ggml-graph)。toy_graph.c 演示 gallocr 怎么规划内存，nout.c 通过 C API 改 n_outputs_max，sched_parse.py 统计调度器日志里的算子，bench05.sh 复现融合和图复用的对照。基线是主干 0ec4027，模型是 Qwen3-0.6B，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **Qwen3-0.6B 的一次前向是 989 个节点。**每层 35 个，28 层 980 个，前面 4 个取嵌入，最后一层多 2 个 GET_ROWS，结尾 3 个出 logits。关掉 Flash Attention 每层多 5 个，共 1129 个[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/models/qwen3.cpp)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-graph.cpp)。
-- **真正要算的只有三分之二。**989 个节点里 336 个是 VIEW、RESHAPE、PERMUTE 这类只改形状的节点，CPU 计算循环直接跳过；剩下 653 个里 MUL_MAT 占 197 个。
-- **中间结果的内存和层数无关。**gallocr 按节点顺序借还内存，节点算完、最后一个使用者用过就归还。我的 28 层小网络里中间张量加起来 616 MiB，规划后的缓冲只要 12 MiB[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-alloc.c)[[4]](https://arxiv.org/abs/2001.03288)。
-- **缺省参数下 compute buffer 九成是 logits。**ub=512 时缓冲 312.77 MiB，其中 296.75 MiB 是 512 行乘 151,936 词表的输出。通过 C API 把 n_outputs_max 设成 1，缓冲降到 32.02 MiB[[5]](https://github.com/ggml-org/llama.cpp/pull/23861)。
-- **不开 FA，KQ 矩阵随上下文线性涨。**16k 上下文、ub=512 时非 FA 路径的激活 566 MiB，FA 路径 44 MiB。FA 把 KQ 分块算完就丢，不落地[[6]](https://arxiv.org/abs/2205.14135)[[7]](https://github.com/ggml-org/llama.cpp/pull/5021)。
-- **纯 CPU 时调度器只切出一个 split。**六步切图的逻辑都在，但只有一个后端时每个节点都分给 CPU，没有跨设备拷贝；它的价值在 GPU 部分卸载时才显出来。
-- **图复用让解码快 7%。**64 个 token 的解码里 63 次 eval 有 62 次复用上一张图，每 token 12.3 至 12.8 ms，关掉复用是 13.4 ms。KV 的 n_kv 按 256 对齐，就是为了让相邻几步的图形状不变[[8]](https://github.com/ggml-org/llama.cpp/pull/14482)[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-kv-cache.cpp)。
+- **Qwen3-0.6B 的一次前向是 989 个节点**。每层 35 个，28 层 980 个，前面 4 个取嵌入，最后一层多 2 个 GET_ROWS，结尾 3 个出 logits。关掉 Flash Attention 每层多 5 个，共 1129 个[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/models/qwen3.cpp)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-graph.cpp)。
+- **真正要算的只有三分之二**。989 个节点里 336 个是 VIEW、RESHAPE、PERMUTE 这类只改形状的节点，CPU 计算循环直接跳过；剩下 653 个里 MUL_MAT 占 197 个。
+- **中间结果的内存和层数无关**。gallocr 按节点顺序借还内存，节点算完、最后一个使用者用过就归还。我的 28 层小网络里中间张量加起来 616 MiB，规划后的缓冲只要 12 MiB[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-alloc.c)[[4]](https://arxiv.org/abs/2001.03288)。
+- **缺省参数下 compute buffer 九成是 logits**。ub=512 时缓冲 312.77 MiB，其中 296.75 MiB 是 512 行乘 151,936 词表的输出。通过 C API 把 n_outputs_max 设成 1，缓冲降到 32.02 MiB[[5]](https://github.com/ggml-org/llama.cpp/pull/23861)。
+- **不开 FA，KQ 矩阵随上下文线性涨**。16k 上下文、ub=512 时非 FA 路径的激活 566 MiB，FA 路径 44 MiB。FA 把 KQ 分块算完就丢，不落地[[6]](https://arxiv.org/abs/2205.14135)[[7]](https://github.com/ggml-org/llama.cpp/pull/5021)。
+- **纯 CPU 时调度器只切出一个 split**。六步切图的逻辑都在，但只有一个后端时每个节点都分给 CPU，没有跨设备拷贝；它的价值在 GPU 部分卸载时才显出来。
+- **图复用让解码快 7%**。64 个 token 的解码里 63 次 eval 有 62 次复用上一张图，每 token 12.3 至 12.8 ms，关掉复用是 13.4 ms。KV 的 n_kv 按 256 对齐，就是为了让相邻几步的图形状不变[[8]](https://github.com/ggml-org/llama.cpp/pull/14482)[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-kv-cache.cpp)。
 
 **📎 与系列其他文档的分工**：本篇只讲图、内存规划和调度。加载日志里 model buffer、KV buffer、compute buffer 三项内存怎么读，见 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md)；解码速度的带宽上限怎么算，见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；张量在 GGUF 里怎么存、加载时怎么 repack，见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)；矩阵乘里 Q4_K 的块格式见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。KV cache 的管理放在 LCPP-08，CPU 线程和 NUMA 调优放在 LCPP-10。
 
-# 第 1 章 · 为什么要看计算图
+# 第 1 章：理解计算图的入口
 
 ## 1.1 ggml 先建图后计算
 
@@ -48,9 +48,9 @@ ggml_init 的第三个参数 no_alloc 决定 context 里要不要给张量分数
 
 所以这篇按执行顺序走：先数图里有多少节点，再看分配器怎么给它们分内存，再看几个参数怎么撑大 compute buffer，然后是调度器、CPU 计算循环和图复用。所有数字来自同一个模型、同一台机器和同一个主干提交。
 
-**📎 展开阅读：**加载日志里三项内存的含义和估算方法，在 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md) 第 3 章有完整推导，本篇只展开 compute buffer 这一项。
+**📎 展开阅读**：加载日志里三项内存的含义和估算方法，在 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md) 第 3 章有完整推导，本篇只展开 compute buffer 这一项。
 
-# 第 2 章 · 一层 Qwen3 变成多少节点
+# 第 2 章：一层 Qwen3 变成多少节点
 
 ## 2.1 让调度器把图打印出来
 
@@ -88,7 +88,7 @@ Q 和 K 各自再过一次 RMS_NORM 加 MUL，这是 Qwen3 新加的 QK norm，�
 
 > 🔑 **本章要点**：一层 35 个节点，其中 25 个干活。28 层加首尾共 989 个，FA 关时 1129 个。336 个视图节点不算也不占新内存。最后一层的 GET_ROWS 只保留要输出的行，这一点在第 5 章还会用到。
 
-# 第 3 章 · 图的容量和建图开销
+# 第 3 章：图的容量和建图开销
 
 ## 3.1 节点数有上限
 
@@ -110,14 +110,14 @@ llama.cpp 没有把图缓存成固定结构再反复喂数据。每次 llama_dec
 
 reserve 选最坏情况的依据是 n_ubatch、n_ctx 和 n_outputs_max 这几个参数，所以它们直接决定 compute buffer 的大小。第 5、6 章会逐个量它们的影响。
 
-# 第 4 章 · gallocr：中间结果怎么分内存
+# 第 4 章 gallocr：中间结果的内存规划
 
 ## 4.1 用完就还，能原地就原地
 
 ggml-alloc.c 里的 gallocr 是图分配器，2023 年随 llama.cpp 的图张量分配器一起加入[[27]](https://github.com/ggml-org/llama.cpp/pull/2411)，2024 年的 v3 改成支持多个缓冲和多个后端[[28]](https://github.com/ggml-org/ggml/pull/727)。它在真正分配之前先把整张图模拟走一遍，只做两件事[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-alloc.c)：
 
-- **用完就还。**先数出每个张量有几个使用者。按节点顺序走，每算完一个节点，就给它的输入减一次计数；计数归零、又不是图的输出，这块内存就退回空闲列表。
-- **能原地就原地。**ADD、MUL、RMS_NORM、ROPE、SOFT_MAX、SCALE 这类逐元素算子，如果某个输入只有它一个使用者、没有视图指着它、形状和步长和输出一样，输出直接写在这个输入上，不另开内存。
+- **用完就还**。先数出每个张量有几个使用者。按节点顺序走，每算完一个节点，就给它的输入减一次计数；计数归零、又不是图的输出，这块内存就退回空闲列表。
+- **能原地就原地**。ADD、MUL、RMS_NORM、ROPE、SOFT_MAX、SCALE 这类逐元素算子，如果某个输入只有它一个使用者、没有视图指着它、形状和步长和输出一样，输出直接写在这个输入上，不另开内存。
 
 借内存时在空闲块里找最合适的那块，找不到才把缓冲末尾往后推。整个模拟走完，缓冲末尾到过的最远位置就是这张图需要的 compute buffer。之后每次真正分配，张量地址按模拟结果填，不再查找。
 
@@ -147,7 +147,7 @@ for L in 1 8 28; do ./toy_graph $L 1024 512 | sed -n 2p; done
 
 > 🔑 **本章要点**：gallocr 用存活计数加原地复用两条规则，先模拟再分配。toy_graph 里 28 层的中间结果 616 MiB，缓冲只要 12 MiB，层数不影响缓冲，token 数线性影响。要压 compute buffer，就去找最宽的那一步。
 
-# 第 5 章 · compute buffer 九成是 logits
+# 第 5 章：compute buffer 九成是 logits
 
 ## 5.1 最宽的一步在最后
 
@@ -180,11 +180,11 @@ llama-cli、llama-completion、llama-bench 这些命令行工具没有对应的�
 
 > 🔑 **本章要点**：ub=512 时 compute buffer 312.77 MiB 里有 296.75 MiB 是 512 行 logits。n_outputs_max 设成 1 降到 32.02 MiB。server 按并发和草稿长度自动设，命令行工具没有这个参数。
 
-# 第 6 章 · FA 和非 FA 两条路径
+# 第 6 章：FA 和非 FA 两条路径
 
 ## 6.1 KQ 矩阵有多大
 
-标准注意力先算 KQ = K^T Q，形状是 [n_kv, n_tokens, n_head]，过 softmax 后再乘 V。KQ 要完整写进内存再读出来，这是它的内存瓶颈[[6]](https://arxiv.org/abs/2205.14135)。FlashAttention 把 Q、K、V 切成小块，用在线 softmax 一边累加一边修正归一化因子，KQ 从不完整落地[[35]](https://arxiv.org/abs/1805.02867)[[36]](https://arxiv.org/abs/2307.08691)。不用 GPU 共享内存的分块算法在 2021 年就有人证明过，注意力的额外内存可以降到和序列长度无关[[37]](https://arxiv.org/abs/2112.05682)。
+标准注意力先算 KQ = K^T Q，形状是 [n_kv, n_tokens, n_head]，过 softmax 后再乘 V。KQ 要完整写进内存再读出来，这是它的内存瓶颈[[6]](https://arxiv.org/abs/2205.14135)。FlashAttention 把 Q、K、V 切成小块，用在线 softmax 一边累加一边修正归一化因子，KQ 矩阵从不完整写回主存[[35]](https://arxiv.org/abs/1805.02867)[[36]](https://arxiv.org/abs/2307.08691)。不用 GPU 共享内存的分块算法在 2021 年就有人证明过，注意力的额外内存可以降到和序列长度无关[[37]](https://arxiv.org/abs/2112.05682)。
 
 llama.cpp 在 2024 年加入了 ggml_flash_attn_ext 算子，CPU、CUDA、Metal 各有实现[[7]](https://github.com/ggml-org/llama.cpp/pull/5021)；2025 年起 -fa 的缺省值改成 auto，后端支持就开[[38]](https://github.com/ggml-org/llama.cpp/pull/15434)。build_attn_mha 里两条路径分得很清楚：开 FA 时一个 FLASH_ATTN 节点吃进 Q、K、V 和 mask；不开时是 MUL_MAT、SOFT_MAX、MUL_MAT 三步，KQ 是一个实实在在的中间张量[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-graph.cpp)。
 
@@ -207,7 +207,7 @@ c=16384 fa=off ub=512   566.02 MiB   nodes = 1129
 c=16384 fa=off ub=2048 2264.06 MiB   nodes = 1129
 ```
 
-## 6.4 auto 怎么决定开不开
+## 6.4 auto 模式的判定逻辑
 
 -fa 缺省是 auto。创建 context 时，llama.cpp 先按 FA 开建一张探测图，交给调度器分后端，再逐个检查 FLASH_ATTN 节点落在哪个设备上[[26]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-context.cpp)。只要有一层的 FA 节点和这一层的其余节点不在同一个设备，通常是因为那个后端不支持这个算子，日志会打出 not supported, set to disabled，整个 context 退回非 FA。纯 CPU 时 CPU 后端支持 FA，日志是 enabled。
 
@@ -215,7 +215,7 @@ c=16384 fa=off ub=2048 2264.06 MiB   nodes = 1129
 
 > 🔑 **本章要点**：非 FA 路径的 KQ 是 n_kv × ub × n_head × 4 B，随上下文线性涨，16k、ub=512 时 512 MiB。FA 只多一块 mask。logits 和 KQ 生命期不重叠，缓冲取两者中的大者，不是两者之和。
 
-# 第 7 章 · 调度器怎么切图
+# 第 7 章：调度器的切图机制
 
 ## 7.1 后端和调度器
 
@@ -244,7 +244,7 @@ ggml 在 2023 年引入后端接口，把 CPU、CUDA、Metal 这些设备抽象�
 
 > 🔑 **本章要点**：调度器六步：定叶子、扩散、升级、补视图、切 split、收输入。最多 16 个后端，每 split 最多 30 个输入。纯 CPU 时只有 1 个 split、9 个输入张量；它的成本在 GPU 部分卸载时才显出来。
 
-# 第 8 章 · CPU 计算循环
+# 第 8 章：CPU 计算循环
 
 ## 8.1 逐个节点，节点之间一道 barrier
 
@@ -280,13 +280,13 @@ GGML_CPU_DISABLE_FUSION=1  354.7 ± 6.6     71.0 ± 0.9
 
 我又交替各跑了 3 次 tg64，每次 2 轮：融合开 73.1、73.6、74.6 t/s，融合关 71.5、74.1、74.5 t/s，均值 73.8 对 73.4，差在噪声里。所以在这台 4 核机器上，融合省掉的 113 次读写对解码的收益不到 1%，第一次的 5% 是波动。原因也说得通：单 token 时一次 RMS_NORM 只处理 1024 个数，4 KB 的中间结果本来就在缓存里，省掉的写回几乎不花时间，节点数也没少，barrier 照样要过。
 
-## 8.3 怎么用这个结论
+## 8.3 结论的工程启示
 
 CPU 解码时的节点数和 barrier 数是实打实的开销，现有的这种融合动不了它。第 9 章的图复用省掉的是建图和分配，节点调度本身也省不掉。想进一步压解码延迟，方向是让每个节点更大、节点更少，比如更大的融合；调线程数、绑核这些放在 LCPP-10。
 
 > 🔑 **本章要点**：CPU 后端逐个节点算，节点之间一道 barrier，视图节点跳过。0ec4027 只融合 RMS_NORM 加 MUL 一种模式，交替 3 轮测下来预填充和解码的差别都在噪声里。单次测量看到的 5% 不可信，对照实验要交替多跑几轮。
 
-# 第 9 章 · 图复用
+# 第 9 章：图复用
 
 ## 9.1 相邻两步的图长得一样
 
@@ -322,7 +322,7 @@ GPU 上还有一层复用。CUDA Graph 把一串内核启动录下来，之后�
 
 > 🔑 **本章要点**：图复用跳过建图、切图和分配，只更新输入数据。前提是 ubatch 形状和 n_kv 不变，n_kv 因此按 256 对齐。本机解码 63 步复用 62 次，快 7%。预填充和 llama-bench 看不出差别。
 
-# 第 10 章 · 调试开关
+# 第 10 章：调试开关
 
 ## 10.1 环境变量
 
@@ -359,7 +359,7 @@ ggml_graph_dump_dot(gf, NULL, "toy.dot");
 
 > 🔑 **本章要点**：GGML_SCHED_DEBUG 配合 -v 看节点和 split，REALLOC 查重分配，REUSE_DISABLE 和 DISABLE_FUSION 做对照。小图用 ggml_graph_dump_dot 画，大图用文本统计。
 
-# 第 11 章 · 怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按场景选
 

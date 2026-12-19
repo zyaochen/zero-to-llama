@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/17-tuning-playbook](../17-tuning-playbook)。本篇不启动 llama-server，也不启动任何监听端口的程序。所有实验只用 llama-completion 和 llama-bench；diagnose.py 解析一次运行的 stderr，按 10 条源码级规则和几条静默检查给误配分级，再拿实测速度和带宽上限比；它的 plan 子命令不跑模型，直接算内存四项和 decode 预测。基线是主干 0ec4027，模型是 Qwen3-0.6B 的 Q4_0、Q4_K_M、Q8_0 和 bf16，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **上线前把 -c 写死。**不写 -c 时 n_ctx 取训练长度 40960，KV 4480 MiB 一次分配并清零，峰值常驻内存 5208 MiB；-c 4096 只要 1174 MiB，decode 一样快[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.h)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-memory.cpp)。
-- **--fit 只在放不下时才缩上下文。**内存够就照单全收。用户写了 -c 它不改，-c 0 等于关掉缩小。-c 100000 时它直接放弃，进程退出[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/fit.cpp)[[4]](https://github.com/ggml-org/llama.cpp/pull/16653)。
-- **最难查的误配不报错。**11 种写法里 3 种退出、3 种只打一行 W、4 种什么都不说：-t 8 让 decode 从 62.14 掉到 29.14，-b 256 悄悄把 -ub 截成 256[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-context.cpp)。
-- **decode 慢先查抢核。**CPU 3 上放一个死循环，-t 4 从 81.3 掉到 3.4 t/s；换成 -t 3 避开它，回到 67.5。实测除以预测低于 0.5，先看机器，别先动参数[[6]](https://dl.acm.org/doi/10.1145/1498765.1498785)[[7]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/development/token_generation_performance_tips.md)。
+- **上线前把 -c 写死**。不写 -c 时 n_ctx 取训练长度 40960，KV 4480 MiB 一次分配并清零，峰值常驻内存 5208 MiB；-c 4096 只要 1174 MiB，decode 一样快[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.h)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-memory.cpp)。
+- **--fit 只在放不下时才缩上下文**。内存够就照单全收。用户写了 -c 它不改，-c 0 等于关掉缩小。-c 100000 时它直接放弃，进程退出[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/fit.cpp)[[4]](https://github.com/ggml-org/llama.cpp/pull/16653)。
+- **最难查的误配不报错**。11 种写法里 3 种退出、3 种只打一行 W、4 种什么都不说：-t 8 让 decode 从 62.14 掉到 29.14，-b 256 悄悄把 -ub 截成 256[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-context.cpp)。
+- **decode 慢先查抢核**。CPU 3 上放一个死循环，-t 4 从 81.3 掉到 3.4 t/s；换成 -t 3 避开它，回到 67.5。实测除以预测低于 0.5，先看机器，别先动参数[[6]](https://dl.acm.org/doi/10.1145/1498765.1498785)[[7]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/development/token_generation_performance_tips.md)。
 - **repack 对 Q4_K_M 的 prefill 是负优化。**-t 4 时 pp128 从关掉的 479.6 掉到 365.7，Q4_0 反过来涨；decode 两者都涨[[8]](https://github.com/ggml-org/llama.cpp/pull/10446)[[9]](https://github.com/ggml-org/llama.cpp/pull/6414)。
 - **CPU 上量化 KV 只省内存，不省时间。**-d 4096 时 f16 的 KV 跑 15.0 t/s，K、V 都换 q8_0 掉到 8.2；长上下文先缩 -c，内存不够再量化[[10]](https://arxiv.org/abs/2402.02750)[[11]](https://github.com/ggml-org/llama.cpp/pull/4312)。
-- **性能结论要带方差和机器状态。**同一组 llama-bench 里 Q4_K_M 关 repack 的 decode 标准差 33.9；两个 benchmark 重叠跑，两组数都作废[[12]](https://doi.org/10.1145/1297027.1297033)[[13]](https://doi.org/10.1145/2807591.2807644)。
+- **性能结论要带方差和机器状态**。同一组 llama-bench 里 Q4_K_M 关 repack 的 decode 标准差 33.9；两个 benchmark 重叠跑，两组数都作废[[12]](https://doi.org/10.1145/1297027.1297033)[[13]](https://doi.org/10.1145/2807591.2807644)。
 
 **📎 与系列其他文档的分工**：各参数的原理分散在前面各篇：带宽上限和测速模型见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)，测量方法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)，内存规划见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)，量化类型见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)，KV cache 见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)，采样见 [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md)，线程和 repack 见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)，GPU 卸载见 [LCPP-11｜内部｜GPU 卸载与 MoE：-ngl、专家放置、fit 和专家缓存](./11-gpu-offload-moe.md)，投机解码见 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md)，并发和槽位见 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)。这篇只做一件事：从症状倒查到参数。
 
-# 第 1 章 · 什么都不写时拿到了什么
+# 第 1 章：什么都不写时拿到了什么
 
 ## 1.1 一次只给 -m 的运行
 
@@ -28,7 +28,7 @@
 
 KV 在建上下文时整块分配，分配完立刻清零，所以这 4480 MiB 的页从第一秒就占着，跟提示词多长没关系[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-memory.cpp)。rss.py 量到的峰值常驻内存，不写 -c 是 5208 MiB，写 -c 4096 是 1174 MiB；加载耗时 3529 ms 对 1842 ms，多出来的时间主要花在清零上。decode 是 62.33 对 62.46 t/s，没有差别。
 
-## 1.2 --fit 为什么没拦住
+## 1.2 --fit 未拦截默认上下文的原因
 
 ![-c 的三种写法和 --fit 怎么反应](assets/17-tuning-playbook/fig-02.svg)
 
@@ -44,11 +44,11 @@ KV 在建上下文时整块分配，分配完立刻清零，所以这 4480 MiB �
 
 Flash Attention 缺省是 auto，后端支持就开，CPU 上日志会打 Flash Attention enabled[[20]](https://github.com/ggml-org/llama.cpp/pull/15434)[[21]](https://github.com/ggml-org/llama.cpp/pull/15746)。加载方式缺省 mmap，权重按页从文件映射，多个进程共享同一份页缓存[[22]](https://github.com/ggml-org/llama.cpp/pull/20834)[[23]](https://github.com/ggml-org/llama.cpp/pull/613)。这两项一般不用动，第 6 章会讲长上下文时 FA 的代价。
 
-**📎 展开阅读：**KV 的逐项账见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)，计算缓冲怎么来见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)，GGUF 采样参数的来源见 [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md)。
+**📎 展开阅读**：KV 的逐项账见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)，计算缓冲怎么来见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)，GGUF 采样参数的来源见 [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md)。
 
 > 🔑 **本章要点**：不写 -c 就是要训练长度，--fit 只在放不下时才缩。本机不写 -c 占 5208 MiB，-c 4096 占 1174 MiB，decode 一样快。上线时按最长提示加最长输出写 -c，多槽位再乘 -np。
 
-# 第 2 章 · 三类误配
+# 第 2 章：三类误配
 
 ## 2.1 11 种写法各跑一次
 
@@ -97,7 +97,7 @@ python3 diagnose.py log my-run.log --model q-Q4_K_M.gguf --json
 
 > 🔑 **本章要点**：启动就退出的，看第一条 E 行。照常跑但结果不对的，搜 W 行。什么提示都没有的最危险：-t 超过核数、-b 小于 -ub、-np 时 -c 是总量，这几种要靠自己核对生效参数，或者交给 diagnose.py。
 
-# 第 3 章 · decode 慢
+# 第 3 章：decode 慢
 
 ## 3.1 先算上限
 
@@ -123,11 +123,11 @@ exp17.sh 的 diag 组在 CPU 3 上起一个 bash 死循环，模拟云主机上�
 
 diagnose.py 拿实测除以校准后的预测。低于 0.5 判远低于预测，先查抢核和绑核。0.5 到 0.75 判偏低，看线程、等待策略和 repack。0.75 以上判正常[[6]](https://dl.acm.org/doi/10.1145/1498765.1498785)。三次运行的比值是 1.19、0.05、1.19。比值超过 1 说明预测偏保守，不是测错了；超过带宽上限才是测错了。
 
-**📎 展开阅读：**带宽上限和校准预测的推导见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)，线程、绑核和 OpenMP 等待策略的实验见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)。
+**📎 展开阅读**：带宽上限和校准预测的推导见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)，线程、绑核和 OpenMP 等待策略的实验见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)。
 
 > 🔑 **本章要点**：decode 慢先算比值。低于 0.5 先看机器：top 里有没有别的进程，-t 是否超过逻辑核，掩码够不够。接近上限时只剩换更小的量化。本机 -t 3 最快，75.6 t/s。
 
-# 第 4 章 · prefill 慢
+# 第 4 章：prefill 慢
 
 ## 4.1 -tb 和 -t 分开设
 
@@ -151,11 +151,11 @@ repack 在加载时把权重重排成按 8 行交错的块，让 GEMM 内核一�
 
 关掉 repack 后 Q4_0 走 llamafile 的 sgemm，Q4_K 不在 sgemm 支持的类型里，走 ggml 自己的点积路径[[9]](https://github.com/ggml-org/llama.cpp/pull/6414)。在这台支持 AVX512 的机器上，那条点积路径的 prefill 比 repack 的 8x8 GEMM 快。我没有拆到内核级别去解释原因，结论只针对本机：K 系列量化跑长提示时，拿 --repack 0 和 1 各测一次，选快的。代价是 --repack 0 时 decode 也跟着变慢，要两头一起看。
 
-**📎 展开阅读：**repack 的数据布局和内核选择见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)，量化类型的块结构见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。
+**📎 展开阅读**：repack 的数据布局和内核选择见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)，量化类型的块结构见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。
 
 > 🔑 **本章要点**：prefill 受算力限制，先把 -tb 设到逻辑核数，本机 -t 4 的 pp128 是 -t 2 的 1.60 倍。-ub 不低于 128。K 系列量化的 repack 两种都测，Q4_K_M 在本机关掉更快。
 
-# 第 5 章 · 内存不够
+# 第 5 章：内存不够
 
 ## 5.1 只有 KV 随 -c 涨
 
@@ -171,7 +171,7 @@ KV 每 token 的字节数是 2 × 层数 × KV 头数 × 头维度 × 每元素�
 
 llama.cpp 在建上下文时把 -c 个位置的 KV 一次分配好，用不用都占着。vLLM 的 PagedAttention 按块按需分配，并发请求之间不浪费空位[[37]](https://arxiv.org/abs/2309.06180)；llama.cpp 用固定的格子换实现简单，代价就是 -c 要事先估准。估法是最长提示加最长输出，再乘槽位数，-c 写死，比让它按训练长度开稳得多。
 
-## 5.3 放不下时怎么退
+## 5.3 内存不足时的降级顺序
 
 -c 100000 时 fit 算出要 11557 MiB，本机 7965 MiB，KV 一项就要 10948 MiB，第 2 章看到它 1.9 秒退出。真需要这么长时，我按省得多、伤得少的顺序退。先确认真要这么长，-c 16384 已经省掉 2708 MiB。再把 KV 换成 q8_0，-c 4096 时 KV 从 448 降到 238，合计 1007 MiB。然后把 -ub 调小，最后才换更小的权重量化。
 
@@ -179,11 +179,11 @@ KV 换 q8_0 的质量代价很小，第 7 章有数字；速度代价在 CPU 上
 
 plan 的账和实际运行对得上：第 1 章的日志里不写 -c 时 fit 打出的预计用量是 5078 MiB，plan 算的是 5279 MiB，差的那一点是 plan 把计算缓冲按图的最大节点估得偏保守；rss.py 量到的峰值常驻内存是 5208 MiB，落在两者之间：账本没算进程本身和分词器这些零碎，计算缓冲也不是每一页都被写到。上线前我用 plan 估量级，用 -lv 4 的日志核对细项，两者差得多时先查参数有没有生效。
 
-**📎 展开阅读：**内存四项的逐项推导见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)，KV 的格子、seq_rm 和统一 KV 见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)。
+**📎 展开阅读**：内存四项的逐项推导见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)，KV 的格子、seq_rm 和统一 KV 见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)。
 
 > 🔑 **本章要点**：只有 KV 随 -c 涨。-c 写死，-np 时乘槽位数。放不下按缩 -c、KV 换 q8_0、调小 -ub、换权重量化的顺序退；本机 Q4_K_M -c 4096 合计 1217 MiB，KV q8_0 后 1007 MiB。
 
-# 第 6 章 · 长上下文变慢
+# 第 6 章：长上下文变慢
 
 ## 6.1 FA 在 CPU 上深处变慢
 
@@ -205,7 +205,7 @@ K 里有少数通道幅值特别大，直接量化误差集中在这些通道上
 
 > 🔑 **本章要点**：长上下文先缩 -c。CPU 上深处的 decode 试一次 -fa 0，本机 -d 4096 时关 FA 23.9、开 14.2 t/s。KV 量化在 CPU 上只为省内存，f16 是 15.0，q8_0 是 8.2。
 
-# 第 7 章 · 输出变差
+# 第 7 章：输出变差
 
 ## 7.1 用 KLD 量，不用 PPL
 
@@ -223,11 +223,11 @@ K 里有少数通道幅值特别大，直接量化误差集中在这些通道上
 
 输出风格不对，先看采样参数从哪来。第 1 章看到 Qwen3 的 GGUF 自带 top_k 20、temp 0.6，盖掉了 llama.cpp 的缺省值[[17]](https://github.com/ggml-org/llama.cpp/pull/17120)。换一个模型文件，采样参数可能悄悄跟着变；要可复现，就在命令行上把 temp、top_k、top_p、min_p 全写死，用 -lv 4 确认生效值。
 
-**📎 展开阅读：**KLD 和 PPL 的测法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)，imatrix 和各量化的质量表见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)，采样器链见 [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md)。
+**📎 展开阅读**：KLD 和 PPL 的测法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)，imatrix 和各量化的质量表见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)，采样器链见 [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md)。
 
 > 🔑 **本章要点**：质量用 KLD 和 top-1 一致率量，PPL 只看个大概。KV 先动 V，K 最多 q8_0。权重量化带 imatrix。采样参数在命令行上写死，别依赖 GGUF 带的值。
 
-# 第 8 章 · 并发和投机解码
+# 第 8 章：并发和投机解码
 
 ## 8.1 并发换的是总吞吐
 
@@ -247,11 +247,11 @@ K 里有少数通道幅值特别大，直接量化误差集中在这些通道上
 
 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md) 的结论：同一个 Q4_0 草稿配 Q8_0 目标，c 是 0.86，赔钱；配 bf16 目标，c 降到 0.29，交替跑的加速比 1.23 和 1.26 倍。不要草稿模型的 ngram 类方法只在提示里有原文时赚，改写任务上快 1.60 到 1.91 倍，写新内容时一次草稿都不出[[51]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/speculative.md)。和并发一起用时要小心：并发已经把验证的算力用掉了，投机再多喂 token，赚头更少。
 
-**📎 展开阅读：**槽位、统一 KV 和 RAM 缓存见 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)，投机解码的代价模型和各类草稿见 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md)。
+**📎 展开阅读**：槽位、统一 KV 和 RAM 缓存见 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)，投机解码的代价模型和各类草稿见 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md)。
 
 > 🔑 **本章要点**：并发换总吞吐，每条变慢，-c 按槽位乘。有公共前缀才开统一 KV。CPU 上投机解码先算 c：草稿至少比目标快三倍以上才考虑，改写类任务优先试 ngram。
 
-# 第 9 章 · 怎么证明真的变快了
+# 第 9 章：性能改动的验证方法
 
 ## 9.1 一次运行不算数
 
@@ -273,11 +273,11 @@ Hoefler 和 Belli 给并行性能报告列了一串规则，其中三条我每�
 
 报告里我固定写这几项：机器型号和逻辑核数、llama.cpp 的提交号和编译选项、模型文件和量化类型、完整命令行、每格的样本数和标准差、实验时有没有别的负载。这些信息缺一项，别人就没法在自己的机器上复现，也没法判断差异是参数带来的还是环境带来的；本篇每一张图的来源行和配套仓库里的 exp17.sh，就是按这个清单留的底。
 
-**📎 展开阅读：**llama-bench 的参数、噪声和 PPL 的测法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)，带宽上限的推导见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)。
+**📎 展开阅读**：llama-bench 的参数、噪声和 PPL 的测法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)，带宽上限的推导见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)。
 
 > 🔑 **本章要点**：报速度带样本或标准差，异常的那一格单独说。每组前查机器，不重叠跑。同一工具内比较，改动前后交替跑 3 轮，按比值报。本机 Q4_K_M 关 repack 的三次 tg32 里有一次只有 11.4。
 
-# 第 10 章 · 按症状查与上线清单
+# 第 10 章：按症状查与上线清单
 
 ## 10.1 决策表
 

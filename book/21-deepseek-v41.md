@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/21-deepseek-v41](../21-deepseek-v41)。plan.py 复现文中所有推算，run_96g.sh 和 run_24g.sh 是第 10 章的启动命令，我只写了命令，没有在 GPU 上跑过。基线是主干 0ec4027，本篇不启动 llama-server，也不启动任何监听端口的程序。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **三档文件只差在路由专家。**IQ1_M、IQ2_XXS、IQ2_XS 的骨干分别是 120.72、138.24、155.23 GB，稠密权重和 token_embd 三档一样，差出来的全是专家；Engram 表是单独一个 110.60 GB 的 IQ4_NL 文件，三档共用（发布者口径）[[1]](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF)。
-- **Engram 表留在磁盘上。**它以 TENSOR_READ_LAZY 创建，走 mmap 按行读，每个 token 读 48 行、约 6.9 KB，不占显存，也不常驻内存[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/models/deepseek41.cpp)[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-model-loader.cpp)。-lzm off 或者设备不支持 mmap 时，这 110 GB 会整张读进内存。
-- **KV 小到可以不算。**每 token f16 只要 3200 B，64K 单槽 0.30 GB，1M 也只有 3.39 GB（推算）[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-kv-cache-dsv4.cpp)。要防的是 -np 不写：缺省 4 个槽，压缩 KV 每槽一份。
-- **96 GB 卡放前 25 层专家。**IQ2_XXS、64K、f16 KV 推算显存 85.90 GiB，和社区实测峰值 85.9 对得上；内存 52.90 GB，decode 社区实测 33.5 t/s[[5]](https://github.com/HumanjavaEnterprises/deepseek-v41-upstream/blob/main/RECIPE.md)。28 层推算 95.92 GiB，实测 96.1，太紧。
-- **卡上多一层专家，decode 快约 1 ms。**我拿社区的逐层扫描拟合出 t = 12.6 ms + 内存侧字节 ÷ 49.4 GB/s，残差都在 4% 以内。49.4 GB/s 只有八通道 DDR5-4800 理论带宽的 16%，原因在 CPU 侧解 IQ 系列格式的那几步整数运算。
-- **24 GB 卡也能跑，瓶颈换成内存。**专家全留内存要 132.5 GB 内存，decode 在双通道 DDR5-5600 上推算 6.4 到 18.4 t/s，区间宽，因为我只有一台机器的实测可以外推。
-- **思考强度按字符串传，投机解码用 ngram-mod。**effort 50 时 IQ2_XXS 三项平均和原模型一样（发布者口径）。专家在内存时 DSpark 草稿在散文上从 33.2 掉到 24.0，ngram-mod 代码快 20%、散文持平（社区实测）[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/chat.cpp)。
+- **三档文件只差在路由专家**。IQ1_M、IQ2_XXS、IQ2_XS 的骨干分别是 120.72、138.24、155.23 GB，稠密权重和 token_embd 三档一样，差出来的全是专家；Engram 表是单独一个 110.60 GB 的 IQ4_NL 文件，三档共用（发布者口径）[[1]](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF)。
+- **Engram 表留在磁盘上**。它以 TENSOR_READ_LAZY 创建，走 mmap 按行读，每个 token 读 48 行、约 6.9 KB，不占显存，也不常驻内存[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/models/deepseek41.cpp)[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-model-loader.cpp)。-lzm off 或者设备不支持 mmap 时，这 110 GB 会整张读进内存。
+- **KV 小到可以不算**。每 token f16 只要 3200 B，64K 单槽 0.30 GB，1M 也只有 3.39 GB（推算）[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-kv-cache-dsv4.cpp)。要防的是 -np 不写：缺省 4 个槽，压缩 KV 每槽一份。
+- **96 GB 卡放前 25 层专家**。IQ2_XXS、64K、f16 KV 推算显存 85.90 GiB，和社区实测峰值 85.9 对得上；内存 52.90 GB，decode 社区实测 33.5 t/s[[5]](https://github.com/HumanjavaEnterprises/deepseek-v41-upstream/blob/main/RECIPE.md)。28 层推算 95.92 GiB，实测 96.1，太紧。
+- **卡上多一层专家，decode 快约 1 ms**。我拿社区的逐层扫描拟合出 t = 12.6 ms + 内存侧字节 ÷ 49.4 GB/s，残差都在 4% 以内。49.4 GB/s 只有八通道 DDR5-4800 理论带宽的 16%，原因在 CPU 侧解 IQ 系列格式的那几步整数运算。
+- **24 GB 卡也能跑，瓶颈换成内存**。专家全留内存要 132.5 GB 内存，decode 在双通道 DDR5-5600 上推算 6.4 到 18.4 t/s，区间宽，因为我只有一台机器的实测可以外推。
+- **思考强度按字符串传，投机解码用 ngram-mod**。effort 50 时 IQ2_XXS 三项平均和原模型一样（发布者口径）。专家在内存时 DSpark 草稿在散文上从 33.2 掉到 24.0，ngram-mod 代码快 20%、散文持平（社区实测）[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/chat.cpp)。
 
 **📎 与系列其他文档的分工**：显存账的通用写法见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)，GGUF 分卷见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)，量化格式见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)，KV cache 见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)，CPU 线程和内存带宽见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)，-ngl、-ot 和 MoE 专家放置见 [LCPP-11｜内部｜GPU 卸载与 MoE：-ngl、专家放置、fit 和专家缓存](./11-gpu-offload-moe.md)，投机解码见 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md)，槽位和检查点见 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)，同样“没卡也先算账”的做法见 [LCPP-20｜实战｜24 GB 单卡：Qwen3-32B 和 Qwen3.8-27B](./20-qwen-24g.md)，四分之三层换成线性注意力的多模态 27B 怎么算同一笔账见 [LCPP-22｜实战｜一张卡跑 Qwen3.8-27B](./22-qwen38-27b.md)。前面各篇讲的是一个机制，这篇把它们拼到一台机器上，算出两套能直接用的配置。
 
-# 第 1 章 · 先拆文件：骨干、专家和 Engram 表分开算
+# 第 1 章 先拆文件：骨干、专家和 Engram 表分开算
 
 ## 1.1 六个分片，第 6 片是链接
 
@@ -45,7 +45,7 @@ ln -s DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf \
 
 算出来三档骨干和模型卡差不到 0.01 GB，位宽和分配表表头写的 measured bpw 一致到小数点后四位。稠密权重 5.70 GB、token_embd 0.46 GB 三档完全一样，差别全在路由专家：114.56、132.07、149.06 GB。Engram 表算出来 110.59 GB，模型卡写 110.60，差的是四舍五入。
 
-| 档 | 骨干（推算） | 模型卡 | 位宽（推算 / 表头） | 其中路由专家 |
+| 档 | 骨干（推算） | 模型卡 | 位宽（推算对表头） | 其中路由专家 |
 |-|-|-|-|-|
 | IQ1_M | 120.72 GB | 120.72 GB | 1.7499 / 1.7499 | 114.56 GB |
 | IQ2_XXS | 138.23 GB | 138.24 GB | 2.0038 / 2.0038 | 132.07 GB |
@@ -66,11 +66,11 @@ IQ2_XXS 这一档的 5.70 GB 稠密权重里，Q5_K 占 4.87 GB，Q8_0 0.39 GB�
 
 这 5.70 GB 只占骨干的 4%，但 decode 每个 token 都要从头到尾读一遍，路由专家每个 token 只碰 384 个里的 6 个。所以我放置时的第一条规则是稠密权重整份上卡，这在 llama.cpp 里就是 -ngl 99 的效果，后面讨论的都是路由专家怎么在显存和内存之间分。
 
-**📎 展开阅读：**GGUF 分卷的命名规则和 gguf-split 的用法，在 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)。
+**📎 展开阅读**：GGUF 分卷的命名规则和 gguf-split 的用法，在 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)。
 
 > 🔑 **本章要点**：骨干 5 片加 Engram 表 1 片，Engram 文件三档共用，用链接补成第 6 片。逐张量算出的骨干和模型卡差不到 0.01 GB，三档只差在路由专家。稠密权重 5.70 GB、接近 6 bpw，每个 token 都要读，整份上卡。
 
-# 第 2 章 · 模型结构：llama.cpp 要扛哪几样东西
+# 第 2 章 模型结构：llama.cpp 要扛哪几样东西
 
 ## 2.1 40 层走同一个循环
 
@@ -100,13 +100,13 @@ MoE 部分沿用 DeepSeekMoE 的两条设计：把专家切得很细，激活其
 
 路由打分有两处要留意。代码注释写着路由器用 F32 累加，因为专家选择对接近持平的分数很敏感，量化误差可能把第 6 名和第 7 名换掉。图像 token 用另一组路由偏置 ffn_exp_probs_b_vl，只在输入里有图像嵌入时生效，纯文本场景用不到，但它说明 mmproj 不止是一个外挂的视觉编码器。
 
-**📎 展开阅读：**MoE 专家在 llama.cpp 里怎么分配设备，在 [LCPP-11｜内部｜GPU 卸载与 MoE：-ngl、专家放置、fit 和专家缓存](./11-gpu-offload-moe.md)；KV cache 的通用结构，在 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)。
+**📎 展开阅读**：MoE 专家在 llama.cpp 里怎么分配设备，在 [LCPP-11｜内部｜GPU 卸载与 MoE：-ngl、专家放置、fit 和专家缓存](./11-gpu-offload-moe.md)；KV cache 的通用结构，在 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)。
 
 > 🔑 **本章要点**：llama.cpp 对 40 层用同一个循环，厂商口径的 CED 编码器和解码器之分在实现里没有分支。注意力是窗口 128 加 CSA、HCA 两种压缩，存压缩 KV 的只有第 2、8、14、20 层。Engram 在第 1、14 层，mHC 把残差流加宽到 4 路。每 token 读路由专家 8.49B 加稠密 7.64B 参数。
 
-# 第 3 章 · Engram 表留在磁盘，每个 token 只读几十行
+# 第 3 章：Engram 表留在磁盘，每个 token 只读几十行
 
-## 3.1 lazy 读取怎么生效
+## 3.1 lazy 读取的生效条件
 
 ![Engram 表留在磁盘，每个 token 只读几十行](assets/21-deepseek-v41/fig-03.svg)
 
@@ -135,11 +135,11 @@ tensor per_layer_token_embd.weight (size = ... MiB) lazy read enabled
 mmap is not available, so tensor per_layer_token_embd.weight (size = ... MiB) is loaded into RAM in full
 ```
 
-**📎 展开阅读：**mmap、mlock 和页缓存的关系，在 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md) 讲加载时有更完整的说明。
+**📎 展开阅读**：mmap、mlock 和页缓存的关系，在 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md) 讲加载时有更完整的说明。
 
 > 🔑 **本章要点**：Engram 表以 TENSOR_READ_LAZY 创建，-lzm auto 对大于 4 GiB 的张量懒读，设 MADV_RANDOM、不用 MAP_POPULATE、跳过 mlock。每个 token 读 48 行、约 6.9 KB，文件放 SSD。-lzm off、设备不支持 mmap、平台没有 mmap 时整张读进内存，-lm none 不影响懒读。
 
-# 第 4 章 · IQ2_XXS 怎么存 2 bit，CPU 为什么算不快
+# 第 4 章：IQ2_XXS 的 2 bit 存储与 CPU 计算瓶颈
 
 ## 4.1 每 256 个权重 66 字节
 
@@ -171,11 +171,11 @@ GGUF 没法给同一个张量里的不同专家定不同格式，所以 RCO 的�
 
 这一点在第 6 章会用到。社区的放法是前 N 层专家上卡，上卡的恰好是便宜的层；llama.cpp 自带的 -ncmoe 方向相反，把前 N 层留在内存。层数相同时两种写法占的显存不一样，要按字节换算，而不是按层数对齐。
 
-**📎 展开阅读：**IQ 系列格式、imatrix 和 K 系列的块结构，在 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。
+**📎 展开阅读**：IQ 系列格式、imatrix 和 K 系列的块结构，在 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。
 
 > 🔑 **本章要点**：IQ2_XXS 每 256 个权重 66 字节，靠 E8 格点码本和偶数符号省位。CPU 点积每 32 个权重多 4 次查表和 4 次符号展开，字节吞吐比 Q4_0 低。GSQ 负责单张量量化，RCO 在预算下按层给专家分格式，前面的层位宽低、后面的层高。
 
-# 第 5 章 · KV 小到可以不算，槽数要写死
+# 第 5 章：KV 小到可以不算，槽数要写死
 
 ## 5.1 每个 token 只多 3200 字节
 
@@ -199,11 +199,11 @@ llama-context.cpp 对 MLA、DEEPSEEK4 和 DEEPSEEK41 都检查 -ctk 和 -ctv，�
 
 q8_0 在这里省下的绝对量很小，64K 省 113 MB，16K 省 39 MB（推算）。96 GB 那套我留 f16，和社区实测峰值的条件保持一致，第 6 章拿峰值反推其余项时少一个变量。24 GB 那套我写 q8_0，给以后把 -c 往上调留一点余地，代价是 -fa 必须开着。
 
-**📎 展开阅读：**KV cache 的结构和量化，在 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)；槽位和 kv_unified，在 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)。
+**📎 展开阅读**：KV cache 的结构和量化，在 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)；槽位和 kv_unified，在 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)。
 
 > 🔑 **本章要点**：每个 token f16 只多 3200 B，64K 单槽 0.30 GB，1M 也只有 3.39 GB。dsv4 缓存按序列各存一份，-np 缺省 4 槽时压缩 KV 乘 4，我把 -np 1 写死。-ctk 和 -ctv 必须相同，量化 V 需要 flash attention。
 
-# 第 6 章 · 路由专家放几层上卡，按字节算
+# 第 6 章：路由专家放几层上卡，按字节算
 
 ## 6.1 社区的显存峰值要按 GiB 读
 
@@ -273,7 +273,7 @@ IQ2_XXS，24 GiB 卡，16384 上下文 q8_0 KV：最多 4 层专家上卡
 
 > 🔑 **本章要点**：社区峰值按 GiB 读，反推的其余项是 6.60 GB，用它推 28 层得 95.92 GiB，和实测 96.1 对得上。-ncmoe 从前往后留，和前 25 层上卡等价的是 -ncmoe 17。24 GB 卡专家全留内存要 132.5 GB 内存，128 GiB 的机器要 4 层上卡或换 IQ1_M。
 
-# 第 7 章 · decode 速度卡在 CPU 解码专家
+# 第 7 章：decode 速度卡在 CPU 解码专家
 
 ## 7.1 卡上多一层，decode 快约 1 毫秒
 
@@ -299,17 +299,17 @@ DDR5 每通道 64 bit，每根内存条再分成两个独立的 32 bit 子通道
 
 ## 7.4 prefill 和 moe-cache 是另外两笔账
 
-prefill 吃的是另一侧。-ub 从缺省 512 调到 2048，25 层那套的 prefill 从 145 涨到 363 t/s，显存只多约 0.5 GB（社区实测）。README 给的 64K 配置 prefill 约 250 t/s，按这个速度喂满 64K 的提示大约要 262 秒，1M 要 70 分钟左右（推算）。长文档场景里，用户的等待主要花在 prefill 上，decode 的那几毫秒反倒次要。
+prefill 吃的是另一侧。-ub 从缺省 512 调到 2048，25 层那套的 prefill 从 145 涨到 363 t/s，显存只多约 0.5 GB（社区实测）。README 给的 64K 配置 prefill 约 250 t/s，按这个速度填满 64K 的提示大约要 262 秒，1M 要 70 分钟左右（推算）。长文档场景里，用户的等待主要花在 prefill 上，decode 的那几毫秒反倒次要。
 
 还有一个开关 --moe-cache-mib，缺省 0。它在显存里划一块缓存，存放内存层里最近反复用到的专家，打开以后会关掉流水线并行[[46]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-moe-cache.h)[[21]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/arg.cpp)。96 GB 那套还剩约 9 GiB，理论上可以给它用，但我找不到公开的实测，就没写进命令。
 
 24 GB 卡的速度只能给区间。双通道 DDR5-5600 理论带宽 89.6 GB/s，专家全留内存时 decode 推算 6.4 到 18.4 t/s。低端假设内存侧吞吐和带宽等比缩放，高端假设吞吐还是社区那台的 49.4 GB/s、只被带宽封顶。按 7.2 节的分析，台式机的 CPU 核数少，更可能落在低端；我手上只有一台机器的扫描可以外推，所以不收窄这个区间。
 
-**📎 展开阅读：**线程数和内存带宽，在 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)。
+**📎 展开阅读**：线程数和内存带宽，在 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)。
 
 > 🔑 **本章要点**：decode 拟合成 12.6 ms 加内存侧字节除以 49.4 GB/s，卡上多一层快约 1 ms。49.4 GB/s 只有八通道理论带宽的 16%，瓶颈在 CPU 解 IQ 格式，线程数取物理核数。-ub 2048 让 prefill 从 145 涨到 363 t/s，24 GB 卡 decode 推算 6.4 到 18.4 t/s。
 
-# 第 8 章 · IQ2_XXS 够用，IQ1_M 留给内存不够的机器
+# 第 8 章：IQ2_XXS 够用，IQ1_M 留给内存不够的机器
 
 ## 8.1 发布者的成绩
 
@@ -341,17 +341,17 @@ AIME25 一共 30 题，原模型已经满分，量化掉的那部分能力在这
 
 PPL 上 unsloth 低一些，GSM8K 和 MMLU 两边差不到 1 分，这个差距在样本误差里。decode 差得明显，31.9 对 24.3。EVALS 没写原因，我也没法核实，只记下这是同一台机器、同一种放法的结果。
 
-## 8.4 我怎么选
+## 8.4 档位选择
 
 96 GB 卡我用 IQ2_XXS：前 25 层上卡，有社区实测可以对照。IQ2_XS 在 96 GB 上最多放 24 层，成绩没高，速度推算慢一点，没有理由换。24 GB 卡我也先选 IQ2_XXS；内存只有 128 GB 时换 IQ1_M，专家省下 17.5 GB，代价是 GPQA-D 掉 2.5 分。发布者成绩和社区速度两个来源方向一致，这是我选 GSQ-RCO 的理由。
 
 模型卡还提到一点：GSQ-RCO 逐层分配的位宽，GGUF 的档位名写不出来，文件名里的 IQ2_XXS 只代表平均位宽[[1]](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF)。所以别拿它和其他发布者同名的 IQ2_XXS 比大小，要比就看总字节和成绩。
 
-**📎 展开阅读：**IQ 系列格式和 imatrix，在 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。
+**📎 展开阅读**：IQ 系列格式和 imatrix，在 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。
 
 > 🔑 **本章要点**：IQ2_XXS 在 effort 50 的三项上和原模型一样，但题量小、只覆盖推理和代码，又是发布者自测。社区同机对比里 GSM8K、MMLU 和 unsloth UD-IQ1_M 持平，decode 快 30%。内存不够时退到 IQ1_M，专家省 17.5 GB，GPQA-D 掉 2.5 分。
 
-# 第 9 章 · 思考强度按字符串传，投机解码选 ngram-mod
+# 第 9 章：思考强度按字符串传，投机解码选 ngram-mod
 
 ## 9.1 effort 是一个字符串
 
@@ -391,11 +391,11 @@ DeepSeek-V4.1 的压缩 KV 不能部分回滚：草稿被拒时，没法只删�
 
 启动时找 context checkpoints enabled, max = 32 这一行；对话过程中会看到 created context checkpoint 和 erasing old context checkpoint 两种日志，后者说明旧检查点被挤掉了。这个模型的状态小，第 5 章算过 64K 才 0.30 GB，检查点不会把内存吃满，我保留缺省值。
 
-**📎 展开阅读：**投机解码的接受规则和各种草稿类型，在 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md)；上下文检查点和 --cache-ram，在 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)；思考模板，在 [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md)。
+**📎 展开阅读**：投机解码的接受规则和各种草稿类型，在 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md)；上下文检查点和 --cache-ram，在 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)；思考模板，在 [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md)。
 
 > 🔑 **本章要点**：effort 在请求里写字符串 "50"，命令行 --reasoning-effort 50 设缺省。专家在内存时 DSpark 草稿在散文上从 33.2 掉到 24.0，还多占 8 GB 显存；ngram-mod 代码快 20%、散文持平、不占显存。DeepSeek-V4.1 不能部分回滚，ngram-mod 会改用上下文检查点。
 
-# 第 10 章 · 两套配置和上机清单
+# 第 10 章：两套配置和上机清单
 
 ## 10.1 96 GB 卡和 24 GB 卡
 

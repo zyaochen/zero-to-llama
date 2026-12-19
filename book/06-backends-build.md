@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/06-backends-build](../06-backends-build)。exp06.sh 按给定开关编一份并记时间和体积，run06.sh 编 6 种对照，bench06c.sh 跑单线程对照和 14 个变体，check_build.py 对比 system_info 和 /proc/cpuinfo 找出没编进去的指令集。基线是主干 0ec4027，模型是 Qwen3-0.6B，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **编译开关能让预填充差 10 倍。**Q4_K_M 单线程 pp256，本机原生编译 143.6 t/s，关掉 AVX 只留 SSE 4.2 是 15.7 t/s，连 SSE 都不要的 x64 变体只有 3.7 t/s。解码受带宽限制，从 AVX2 往上几种编法都在 50 至 54 t/s[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/build.md)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/CMakeLists.txt)[[3]](https://dl.acm.org/doi/10.1145/1498765.1498785)。
-- **GGML_NATIVE=OFF 不等于通用最快。**关掉以后缺省只开到 AVX2，AVX512 要自己打开。本机 generic 构建的 Q4_K_M 预填充比原生慢 19%，check_build.py 会把这 4 个没用上的 AVX512 子集列出来[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/CMakeLists.txt)[[5]](https://gitlab.com/x86-psABIs/x86-64-ABI)。
-- **分发包用 GGML_BACKEND_DL 加 GGML_CPU_ALL_VARIANTS。**x86 上编出 14 个 CPU 库，启动时逐个 dlopen 打分，挑最高分。本机挑中 zen4，单线程 pp256 160.1 t/s，比原生编译还快 11%[[6]](https://github.com/ggml-org/llama.cpp/pull/10469)[[7]](https://github.com/ggml-org/llama.cpp/pull/10626)[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/arch/x86/cpu-feats.cpp)。
-- **OpenBLAS 在本机没有一种量化类型变快。**单线程 Q4_0 打平，Q4_K_M 慢 7%，Q8_0 慢 16%。4 线程时 OpenBLAS 的线程和 ggml 的 OpenMP 线程抢核，Q8_0 预填充从 341 掉到 86 t/s[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-blas/ggml-blas.cpp)[[10]](https://github.com/OpenMathLib/OpenBLAS)。
-- **缺省打开的 llamafile_sgemm 只管 Q8_0、Q4_0 这几类。**关掉它 Q8_0 预填充掉 46%，Q4_K_M 不受影响，因为 Q4_K 不在它的类型表里[[11]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/llamafile/sgemm.cpp)[[12]](https://github.com/ggml-org/llama.cpp/pull/6414)。
-- **Q4_K 的 repack 是一笔交换。**预填充慢 33%，解码快 24%，另占 204.75 MiB 匿名内存。Q4_0 的 repack 两头都快。服务以预填充为主时值得用 --repack 0 测一次[[13]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/repack.cpp)[[14]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/llama-bench/llama-bench.cpp)。
-- **CUDA 缺省架构列表最多 10 项，6 项是 PTX。**不写 CMAKE_CUDA_ARCHITECTURES 又关了 NATIVE 时，新卡首次运行要等驱动 JIT。只服务一两种卡，就把计算能力写死[[15]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cuda/CMakeLists.txt)[[16]](https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html)。
+- **编译开关能让预填充差 10 倍**。Q4_K_M 单线程 pp256，本机原生编译 143.6 t/s，关掉 AVX 只留 SSE 4.2 是 15.7 t/s，连 SSE 都不要的 x64 变体只有 3.7 t/s。解码受带宽限制，从 AVX2 往上几种编法都在 50 至 54 t/s[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/build.md)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/CMakeLists.txt)[[3]](https://dl.acm.org/doi/10.1145/1498765.1498785)。
+- **GGML_NATIVE=OFF 不等于通用最快**。关掉以后缺省只开到 AVX2，AVX512 要自己打开。本机 generic 构建的 Q4_K_M 预填充比原生慢 19%，check_build.py 会把这 4 个没用上的 AVX512 子集列出来[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/CMakeLists.txt)[[5]](https://gitlab.com/x86-psABIs/x86-64-ABI)。
+- **分发包用 GGML_BACKEND_DL 加 GGML_CPU_ALL_VARIANTS**。x86 上编出 14 个 CPU 库，启动时逐个 dlopen 打分，挑最高分。本机挑中 zen4，单线程 pp256 160.1 t/s，比原生编译还快 11%[[6]](https://github.com/ggml-org/llama.cpp/pull/10469)[[7]](https://github.com/ggml-org/llama.cpp/pull/10626)[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/arch/x86/cpu-feats.cpp)。
+- **OpenBLAS 在本机没有一种量化类型变快**。单线程 Q4_0 打平，Q4_K_M 慢 7%，Q8_0 慢 16%。4 线程时 OpenBLAS 的线程和 ggml 的 OpenMP 线程抢核，Q8_0 预填充从 341 掉到 86 t/s[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-blas/ggml-blas.cpp)[[10]](https://github.com/OpenMathLib/OpenBLAS)。
+- **缺省打开的 llamafile_sgemm 只管 Q8_0、Q4_0 这几类**。关掉它 Q8_0 预填充掉 46%，Q4_K_M 不受影响，因为 Q4_K 不在它的类型表里[[11]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/llamafile/sgemm.cpp)[[12]](https://github.com/ggml-org/llama.cpp/pull/6414)。
+- **Q4_K 的 repack 是一笔交换**。预填充慢 33%，解码快 24%，另占 204.75 MiB 匿名内存。Q4_0 的 repack 两头都快。服务以预填充为主时值得用 --repack 0 测一次[[13]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/repack.cpp)[[14]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/llama-bench/llama-bench.cpp)。
+- **CUDA 缺省架构列表最多 10 项，6 项是 PTX**。不写 CMAKE_CUDA_ARCHITECTURES 又关了 NATIVE 时，新卡首次运行要等驱动 JIT。只服务一两种卡，就把计算能力写死[[15]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cuda/CMakeLists.txt)[[16]](https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html)。
 
 **📎 与系列其他文档的分工**：本篇只讲编译和后端选择。第一次编译和运行的完整步骤见 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md)；预填充和解码各自受什么限制见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；测速方法和噪声处理见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；repack 发生在加载阶段，加载流程见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)；调度器怎么在后端之间切图见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)；Q4_K、Q8_0 的块格式见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。线程数和 NUMA 放在 LCPP-10，GPU 层数卸载放在 LCPP-11，多卡和 RPC 放在 LCPP-12。
 
-# 第 1 章 · 为什么要自己编
+# 第 1 章：源码编译的动机与对照方案
 
 ## 1.1 发布包和自己编的差别
 
@@ -51,7 +51,7 @@ Q4_K_M 那一列从 sse42 的 15.7 到 dl 的 159.6，差了 10 倍；Q8_0 那�
 
 > 🔑 **本章要点**：编译开关对预填充影响很大，对解码影响小。我测了 6 种编法和 14 个 CPU 变体，主要证据用单线程 pp256 和 tg32，标准差在 0.3 t/s 以内。
 
-# 第 2 章 · 后端全景与加载
+# 第 2 章：后端全景与加载
 
 ## 2.1 后端是什么
 
@@ -89,7 +89,7 @@ system_info: n_threads = 4 ... | CPU : SSE3 = 1 | ... | AVX512 = 1 | ... | REPAC
 
 > 🔑 **本章要点**：一个后端就是一种设备的完整支持，GGML_BACKEND_DL 把后端拆成 .so，启动时按固定顺序查找，缺哪个跳过哪个。算子覆盖率 CPU 最高，其他后端算不了的回落到 CPU，编完看 --list-devices 和 system_info 确认编出来的是什么。
 
-# 第 3 章 · CPU 编译开关
+# 第 3 章：CPU 编译开关
 
 ## 3.1 GGML_NATIVE 做了什么
 
@@ -114,7 +114,7 @@ missing 0 unused 4
 
 check_build.py 把 system_info 里的指令集名映射到 /proc/cpuinfo 的 flags，两边一比就知道哪些编进去了而 CPU 没有，哪些 CPU 有却没编进去[[34]](https://docs.kernel.org/arch/x86/cpuinfo.html)。AVX512 一项对应 avx512f、cd、vl、dq、bw 五个 flag 同时存在。它只依赖标准库，给一个构建目录也能读 CMakeCache 报 Release、NATIVE、BACKEND_DL 这些开关。
 
-## 3.3 AVX512 为什么只快两成
+## 3.3 AVX512 仅提速两成的原因
 
 AVX512 的向量宽度是 AVX2 的两倍，实测预填充只快 19% 至 29%，原因有两层。按 roofline 模型，预填充的矩阵乘算术强度高，受算力限制，指令集宽度直接有用；解码每个 token 要把全部权重读一遍，受带宽限制，指令集再宽也没用[[3]](https://dl.acm.org/doi/10.1145/1498765.1498785)。我在 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md) 里按这台机器的带宽算过解码上限，实测的 50 多 t/s 已经贴着那条线。
 
@@ -128,7 +128,7 @@ sse42 构建把 AVX 以上全部关掉，Q4_K_M 预填充 15.7 t/s，只有 nati
 
 > 🔑 **本章要点**：GGML_NATIVE 缺省 ON，等于 -march=native；手动关掉后只开到 AVX2，相当于 x86-64-v3，本机慢 19% 至 29%。AVX512 在 Zen 4 上按两个 256 位执行，收益来自新指令和更多寄存器。速度只有十分之一时先查 system_info。
 
-# 第 4 章 · 一个包跑所有 x86
+# 第 4 章：一个包跑所有 x86
 
 ## 4.1 14 个 CPU 变体
 
@@ -138,7 +138,7 @@ GGML_CPU_ALL_VARIANTS 要求同时开 GGML_BACKEND_DL，否则配置阶段直接
 
 我把每个变体单独放进一个目录，只留它一个 CPU 库，测 Q4_K_M 单线程 pp256。曲线有三个台阶：AVX 把 x64 的 3.7 拉到 71 左右，AVX2 加 FMA 到 116，AVX512 到 152 至 160。台阶内部的差别都很小。VBMI 几乎不起作用，skylakex 152.5 对 cannonlake 152.2。VNNI 有 5%，skylakex 152.5 对 cascadelake 159.8。BF16 对 Q4_K 没有影响。
 
-## 4.2 分数怎么算
+## 4.2 变体打分规则
 
 每个变体库导出一个 ggml_backend_score 函数，编译时开了哪些特性就在运行时用 CPUID 检查哪些[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/arch/x86/cpu-feats.cpp)[[37]](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)。缺任何一个直接返回 0，表示这台机器跑不了；全都有就从 1 开始，每个特性加一个固定的位：FMA 是 1，F16C 是 2，SSE 4.2 是 4，BMI2 是 8，AVX 是 16，AVX2 是 32，AVX_VNNI 是 64，AVX512 是 128，VBMI 是 256，BF16 是 512，AVX512_VNNI 是 1024，AMX_INT8 是 2048。
 
@@ -158,11 +158,11 @@ ggml_backend_load_best 先定搜索目录：编译时指定的 GGML_BACKEND_DIR�
 
 分数只看 CPUID，不看操作系统有没有打开对应的寄存器状态保存。AVX 和 AVX512 都要求内核通过 XCR0 开启状态保存，用户态用 XGETBV 才能确认[[37]](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)。正常的 Linux 内核都会开，某些虚拟化环境或者内核参数关掉 AVX512 时，CPUID 仍然报告支持，score 会选中 AVX512 变体，运行时非法指令。遇到这种情况，用 GGML_BACKEND_DIR 指向一个只放了 haswell 变体的目录最省事。
 
-**📎 展开阅读：**dl 构建为什么比 native 还快：单线程 pp256 下 Q4_K_M 159.6 对 143.6，Q4_0 144.3 对 136.7。zen4 变体用逐项的 -mavx512f 这类开关，native 用 -march=native，在 gcc 12 下后者带上了 znver3 的调度模型。我推测差别来自指令调度，没有逐项验证。
+**📎 展开阅读**：dl 构建为什么比 native 还快：单线程 pp256 下 Q4_K_M 159.6 对 143.6，Q4_0 144.3 对 136.7。zen4 变体用逐项的 -mavx512f 这类开关，native 用 -march=native，在 gcc 12 下后者带上了 znver3 的调度模型。我推测差别来自指令调度，没有逐项验证。
 
 > 🔑 **本章要点**：ALL_VARIANTS 在 x86 上编 14 个 CPU 库，按 CPUID 打分，缺特性记 0，取最高分，本机选中 zen4，比 native 快 11%。当前目录在搜索路径里，score 不检查 XCR0，这两点在部署时要防。
 
-# 第 5 章 · BLAS 为什么没变快
+# 第 5 章：BLAS 未能提速的原因
 
 ## 5.1 BLAS 后端接管什么
 
@@ -198,7 +198,7 @@ done; done
 
 passive 只是止血，同样设 passive，native 构建 4 线程的 Q8_0 是 351.7，blas 是 125.5，还是差将近 3 倍。2 线程时默认设置反而最快，因为两套线程池加起来正好 4 个，没有超订。线程打架只是叠加上去的问题，根子还是量化权重要先反量化成 F32。
 
-## 5.4 Q4_0 为什么打平
+## 5.4 Q4_0 成绩打平的原因
 
 开 BLAS 的模型，调度器会把满足条件的 MUL_MAT 切给 BLAS 后端，每切一次就是一个 split，我用 GGML_SCHED_DEBUG 数了一下：Q4_K_M 58 个 split，Q8_0 282 个，Q4_0 只有 2 个。Q4_0 几乎没被切，原因是它的权重在加载时被 repack 进了 CPU_REPACK 缓冲，这种缓冲的 is_host 是空，BLAS 的 supports_buft 判它不是主存，不接[[13]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/repack.cpp)[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-blas/ggml-blas.cpp)。
 
@@ -208,7 +208,7 @@ passive 只是止血，同样设 passive，native 构建 4 线程的 Q8_0 是 35
 
 > 🔑 **本章要点**：BLAS 后端只接管三个维度都不小于 32 的矩阵乘，量化权重要先反量化成 F32。本机单线程最多打平，4 线程时 OpenBLAS 的 pthread 线程和 ggml 的 OpenMP 线程超订，慢到四分之一，Q4_0 打平是因为 repack 缓冲不给 BLAS 用。
 
-# 第 6 章 · llamafile 和 repack
+# 第 6 章：llamafile 和 repack
 
 ## 6.1 llamafile_sgemm 接管哪些类型
 
@@ -240,11 +240,11 @@ llama-bench 的 --repack 可以同时给 0,1 两个值，同一次调用里交�
 
 另一个常见做法是在 llama-bench 默认参数下只看 pp512 一个数，觉得 repack 慢，就全局关掉。这样一来 Q4_0 两头都慢，Q4_K 的解码慢 12% 到 24%。我会按自己的负载用 --repack 0,1 同时测预填充和解码，按请求的总延迟来定，而不是只看一个 pp 数。
 
-**📎 展开阅读：**RAM 紧张时 repack 的 204.75 MiB 也是一个考量。内存账单怎么读见 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md) 第 3 章。
+**📎 展开阅读**：RAM 紧张时 repack 的 204.75 MiB 也是一个考量。内存账单怎么读见 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md) 第 3 章。
 
 > 🔑 **本章要点**：llamafile_sgemm 缺省开，只管 F32、F16、BF16、Q8_0、Q4_0、Q5_0、IQ4_NL，关掉它 Q8_0 预填充掉 46%。repack 在加载时重排 Q4_0 和 Q4_K，另占匿名内存，Q4_0 两头都快，Q4_K 预填充慢 33%、解码快 24%。
 
-# 第 7 章 · 构建时间与体积
+# 第 7 章：构建时间与体积
 
 ## 7.1 实测
 
@@ -275,7 +275,7 @@ BUILD_SHARED_LIBS 除 MinGW 和 Emscripten 以外缺省 ON，编出来是一组 
 
 > 🔑 **本章要点**：单变体构建 4 核约 4 分钟，全变体 10 分钟，体积多 18 MiB，变化都在 ggml 那一层。日常开 ccache、只编需要的目标，要用 BACKEND_DL 就得保留共享库。
 
-# 第 8 章 · CUDA 架构列表
+# 第 8 章：CUDA 架构列表
 
 ## 8.1 缺省编哪些架构
 
@@ -295,7 +295,7 @@ nvcc 的架构分两层：virtual 架构对应 PTX，一种中间表示，装进
 
 容器里跑时这一点特别容易被忽略，因为缓存目录缺省在用户主目录下，容器每次重建都是空的，每次冷启动都要重新 JIT。要么把 CUDA_CACHE_PATH 挂到持久卷上，要么编译时把目标卡的 real 架构写进去。
 
-## 8.3 架构列表我怎么写
+## 8.3 架构列表的编写原则
 
 build.md 给的写法是用分号分隔计算能力，比如同时服务 4090 和 3080 Ti，就写 86;89[[43]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/build.md#cuda)。我的规则很简单：线上实际在用的卡，每种写一个 real；想给没见过的新卡留条路，再加一个最高的 virtual。构建机没有 GPU 又开着 GGML_NATIVE 时，nvcc 会报 Cannot find valid GPU for -arch=native 的警告，这时一定要显式写架构。
 
@@ -325,7 +325,7 @@ CUDA Graphs 把一串内核一次性提交给 GPU，省掉逐个 launch 的 CPU 
 
 > 🔑 **本章要点**：不写 CMAKE_CUDA_ARCHITECTURES 又关了 NATIVE，CUDA 12.9 下编 10 个架构，6 个是 PTX，新卡首次启动要 JIT。只服务固定几种卡时写 real 加一个最高的 virtual，容器里把 JIT 缓存挂到持久卷。
 
-# 第 9 章 · HIP、Vulkan、SYCL 和 Metal
+# 第 9 章：HIP、Vulkan、SYCL 和 Metal
 
 ## 9.1 HIP
 
@@ -345,15 +345,15 @@ Intel GPU 走 SYCL 后端，依赖 oneAPI Base Toolkit[[53]](https://www.intel.c
 
 Metal 在 macOS 上缺省打开，不用加任何开关，关掉写 -DGGML_METAL=OFF；运行时 -ngl 0 不把层放上 GPU[[55]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/build.md#metal-build)。内核用 Metal Shading Language 写[[56]](https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf)，Apple 芯片的 CPU 和 GPU 共享内存，权重不需要在主存和显存之间拷贝。
 
-## 9.4 多卡怎么切
+## 9.4 多卡切分策略
 
 一台机器有多张卡时，-sm 决定怎么切模型：none 只用一张，layer 按层分给各卡，这是缺省值，row 按行切已标为弃用，tensor 是实验性的张量并行。-ts 给每张卡的比例，-mg 指定主卡，--device 挑设备，--list-devices 列出可用设备[[57]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/multi-gpu.md)。CUDA_VISIBLE_DEVICES 在进程层面藏卡，--device 在 llama.cpp 内部挑卡，两者叠加时编号会重排。切分的代价和实测放在 LCPP-12。
 
 > 🔑 **本章要点**：HIP 复用 CUDA 源码，按 gfx 名编；Vulkan 一套代码覆盖多家，算子覆盖率比 CUDA 高；SYCL 依赖 oneAPI；Metal 在 macOS 缺省开。几种后端可以编进同一个构建，靠 BACKEND_DL 在运行时挑。
 
-# 第 10 章 · Docker 与发布包
+# 第 10 章：Docker 与发布包
 
-## 10.1 官方发布包怎么编
+## 10.1 官方发布包的编译配置
 
 release.yml 里 Linux 的 CPU、Vulkan、CUDA 三个包用同一组开关：GGML_BACKEND_DL=ON、GGML_NATIVE=OFF、GGML_CPU_ALL_VARIANTS=ON，RPATH 设成 \$ORIGIN，另外都开 GGML_RPC 和 server[[17]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/.github/workflows/release.yml)。每个官方 Linux 包里都带着第 4 章那 14 个 CPU 库，GPU 包只是多了一个 GPU 后端的 .so。
 
@@ -393,7 +393,7 @@ WORKDIR /app
 
 > 🔑 **本章要点**：官方 Linux 包都是 BACKEND_DL 加全变体，CUDA 包用缺省宽架构列表，CUDA 13 包不含 Pascal；自己做镜像时写死架构、钉死 GGML_BACKEND_DIR、开 ccache。
 
-# 第 11 章 · 怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按部署目标选
 

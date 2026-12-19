@@ -6,21 +6,21 @@
 >
 > **代码**：[zero-to-llama/20-qwen-24g](../20-qwen-24g)。ledger.py 复现文中所有推算，run_32b.sh 和 run_27b.sh 是第 10 章的启动命令，我只写了命令，没有在 GPU 上跑过。基线是主干 0ec4027，本篇不启动 llama-server，也不启动任何监听端口的程序。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **24 GB 卡上真正能分的大约是 22.5 GiB。**4090 启动后空闲 24077 MiB，fit 缺省给每张卡再留 1024 MiB，剩下的才归权重、KV 和 compute buffer[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/fit-params/README.md)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.h)。
-- **32B 卡在 KV，27B 卡在权重。**32B 的 64 层都存 KV，q8_0 每 token 136 KiB；27B 只有 16 层存，每 token 34 KiB。同样 q8_0 KV，32B Q4_K_M 最长 27,648，27B UD-Q4_K_XL 能到 169,472（推算）[[3]](https://huggingface.co/Qwen/Qwen3-32B)[[4]](https://huggingface.co/Qwen/Qwen3.8-27B)。
-- **32B 我选 IQ4_XS 加 q8_0 KV。**上下文 32,768 合计 21.23 GiB（推算），够思考模式推荐的 32,768 输出。要更长就得开 YaRN，2 倍时 64K 只有 IQ4_XS 加 q4_0 KV 放得下。
-- **27B 我选 UD-Q4_K_XL、单槽、MTP 草稿 2。**64K 上下文合计 20.83 GiB，最长 113,920（推算）。-np 不写时 llama-server 开 4 个槽，DeltaNet 状态每槽一份，还要乘 1 加草稿长度。
-- **decode 速度我只能给区间。**4090 上 32B Q4_K_M 预测 36.6 到 42.5 t/s，27B UD-Q4_K_XL 41.1 到 47.8 t/s，都是带宽上限乘效率的推算；社区实测 4090 跑 27B 的 17.11 GB 文件是 49.1 t/s[[5]](https://kingy.ai/blog/qwen3-8-27b-best-quantization-gguf/)[[6]](https://github.com/ggml-org/llama.cpp/discussions/15013)。
-- **24 GB 上的投机解码是拿上下文换速度。**32B 加 0.6B 草稿，Q4_K_M 的上下文从 27,648 掉到 12,544，草稿 KV 改成 q8_0 能回到 15,872；27B 开 MTP 草稿 2，从 169,472 掉到 113,920（都是推算）。
+- **24 GB 卡上真正能分的大约是 22.5 GiB**。4090 启动后空闲 24077 MiB，fit 缺省给每张卡再留 1024 MiB，剩下的才归权重、KV 和 compute buffer[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/fit-params/README.md)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.h)。
+- **32B 卡在 KV，27B 卡在权重**。32B 的 64 层都存 KV，q8_0 每 token 136 KiB；27B 只有 16 层存，每 token 34 KiB。同样 q8_0 KV，32B Q4_K_M 最长 27,648，27B UD-Q4_K_XL 能到 169,472（推算）[[3]](https://huggingface.co/Qwen/Qwen3-32B)[[4]](https://huggingface.co/Qwen/Qwen3.8-27B)。
+- **32B 我选 IQ4_XS 加 q8_0 KV**。上下文 32,768 合计 21.23 GiB（推算），够思考模式推荐的 32,768 输出。要更长就得开 YaRN，2 倍时 64K 只有 IQ4_XS 加 q4_0 KV 放得下。
+- **27B 我选 UD-Q4_K_XL、单槽、MTP 草稿 2**。64K 上下文合计 20.83 GiB，最长 113,920（推算）。-np 不写时 llama-server 开 4 个槽，DeltaNet 状态每槽一份，还要乘 1 加草稿长度。
+- **decode 速度我只能给区间**。4090 上 32B Q4_K_M 预测 36.6 到 42.5 t/s，27B UD-Q4_K_XL 41.1 到 47.8 t/s，都是带宽上限乘效率的推算；社区实测 4090 跑 27B 的 17.11 GB 文件是 49.1 t/s[[5]](https://kingy.ai/blog/qwen3-8-27b-best-quantization-gguf/)[[6]](https://github.com/ggml-org/llama.cpp/discussions/15013)。
+- **24 GB 上的投机解码是拿上下文换速度**。32B 加 0.6B 草稿，Q4_K_M 的上下文从 27,648 掉到 12,544，草稿 KV 改成 q8_0 能回到 15,872；27B 开 MTP 草稿 2，从 169,472 掉到 113,920（都是推算）。
 - **别让 fit 在背后挪层。**-c 写了就不压上下文，-ngl 或 -ot 写了就不挪层，放不下时 fit 只打一行 WRN 照常加载。我先用 llama-fit-params 看一遍，再把 -c 和 -ngl 写死[[7]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/fit.cpp)。
 
 **📎 与系列其他文档的分工**：显存账的通用写法见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)，量化格式和 KLD 的测法见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md) 和 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)，KV cache 量化见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)，GPU 卸载和 fit 见 [LCPP-11｜内部｜GPU 卸载与 MoE：-ngl、专家放置、fit 和专家缓存](./11-gpu-offload-moe.md)，投机解码的原理见 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md)，槽位和提示缓存见 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)，mmproj 见 [LCPP-15｜内部｜多模态：mmproj、图片切块和音频](./15-multimodal.md)。前面各篇讲的是一个机制，这篇把它们拼到一张 24 GB 卡上，算出两套能直接用的配置。
 
-# 第 1 章 · 24 GB 的账：先算清楚再下载
+# 第 1 章 24 GB 的账：先算清楚再下载
 
-## 1.1 22.5 GiB 是怎么来的
+## 1.1 22.5 GiB 预算的构成
 
 ![24 GB 卡上的显存账](assets/20-qwen-24g/fig-01.svg)
 
@@ -69,7 +69,7 @@ python3 ledger.py --model 27b --quant UD-Q4_K_XL --ctx 65536 --kv q8_0 --np 1 --
 
 > 🔑 **本章要点**：预算 22.5 GiB = 24 GiB 减 CUDA 上下文 0.5 减 fit 余量 1.0，compute buffer 先按 0.5 GiB 假设。KV 每 token = 2 × 存 KV 的层数 × KV 头数 × head dim × 字节，32B 是 27B 的 4 倍。文件大小是 GB，显存是 GiB，先统一单位再加。
 
-# 第 2 章 · fit 先压上下文，压不够再挪层
+# 第 2 章：fit 先压上下文，压不够再挪层
 
 ## 2.1 fit 的三步
 
@@ -106,7 +106,7 @@ llama-fit-params 第一行打印的是 -c 和 -ngl，fit 没动层数时 -ngl �
 
 > 🔑 **本章要点**：fit 三步依次是估算、压上下文、挪层。-c 写了就跳过第二步，-ngl、-ot 写了就跳过第三步，放不下只警告不退出。我先跑 llama-fit-params，确认只压了上下文，再把 -c 和 -ngl 99 写死。
 
-# 第 3 章 · 选量化：先看上下文，再看 KLD
+# 第 3 章 选量化：先看上下文，再看 KLD
 
 ## 3.1 每档量化能给多长上下文
 
@@ -151,7 +151,7 @@ huggingface-cli download bartowski/Qwen_Qwen3-32B-GGUF \
 
 > 🔑 **本章要点**：先按上下文排除放不下的档，再在剩下的里按 KLD 挑。同名量化不能跨发布者横比，Q4_K_M 三家差两倍。KLD 只对某一版文件成立，下载时钉 revision，用 -m 指向本地路径。
 
-# 第 4 章 · 32B 的上下文先靠 KV 量化，再靠 YaRN
+# 第 4 章：32B 的上下文先靠 KV 量化，再靠 YaRN
 
 ## 4.1 q8_0 KV 让 32K 放得下
 
@@ -184,13 +184,13 @@ Qwen3 的思考模式先输出一段推理，再给答案。模型卡推荐思�
 
 llama-server 的 -rea 缺省是 auto，按聊天模板判断是否支持思考；写 on 或 off 会把模板变量 enable_thinking 设成对应的值，单次请求也能在 chat_template_kwargs 里覆盖。--reasoning-budget 限制思考的 token 数，缺省 -1 不限，0 表示立刻结束思考。--reasoning-preserve 缺省打开，但它只对声明支持保留推理的模板生效，Qwen3 的模板不在其列。
 
-上下文满了会怎样，取决于提示和输出谁先撞线。提示本身超过槽位上限，服务端直接返回 exceeds the available context size 的错误。生成过程中撞线时，上下文平移缺省关闭，生成直接停在那里，客户端拿到的是半截思考。我的做法是让 -c 至少比 max_tokens 加上常见提示长度大一截，长任务再配 --reasoning-budget 兜底。
+上下文满了会怎样，取决于提示和输出谁先撞线。提示本身超过槽位上限，服务端直接返回 exceeds the available context size 的错误。生成过程中撞线时，上下文平移缺省关闭，生成直接停在那里，客户端拿到的是半截思考。我的做法是让 -c 至少比 max_tokens 加上常见提示长度大一截，长任务再配 --reasoning-budget 限制思考长度。
 
 还有一个容易漏的点：-c 写 32768、-np 不写，得到的是 4 个槽共用一个 32K 的 KV 池，单个请求最多能用到 32K，可 4 个长请求同时进来时池子会先被占满。思考模式下一次请求就可能吃掉 30K，所以单卡部署我一律写 -np 1，第 6 章再细说。
 
 > 🔑 **本章要点**：32B 的 KV 是瓶颈，q8_0 是默认，q4_0 留给 YaRN。V 量化需要 FA，写 -fa on，别写 -fa off。YaRN 是静态的，只在需要时开，2 倍时 64K 只有 IQ4_XS 加 q4_0 放得下。思考模式推荐输出 32,768，-c 要给输出留位置。
 
-# 第 5 章 · 27B 的 KV 很小，DeltaNet 状态按槽翻倍
+# 第 5 章：27B 的 KV 很小，DeltaNet 状态按槽翻倍
 
 ## 5.1 64 层里只有 16 层存 KV
 
@@ -227,7 +227,7 @@ DeltaNet 的状态只能往前更新，没法像 KV 那样删掉最后几个 tok
 
 > 🔑 **本章要点**：27B 只有 16 层存 KV，DeltaNet 状态每条序列 149.6 MiB，按槽数乘 1 加草稿长度分配。单槽不开投机解码 0.15 GiB，4 槽加草稿 3 是 2.34 GiB。前缀复用靠内存里的检查点，每槽最多 32 个、4.68 GiB，命中情况要用 -lv 4 才看得到。
 
-# 第 6 章 · 单槽最省：-np、提示缓存和 mmproj
+# 第 6 章 单槽最省：-np、提示缓存和 mmproj
 
 ## 6.1 -np 不写就是 4 个槽
 
@@ -251,11 +251,11 @@ Qwen3.8-27B 是视觉语言模型，unsloth 的仓库里有 0.93 GB 的 mmproj-F
 
 放到卡上，mmproj 折合 0.87 GiB。单槽开 MTP 草稿 2 时，上下文从 113,920 掉到 88,832；不开 MTP 时从 169,472 掉到 142,848（推算）。另外，源码里写明带图片的批次之后不建检查点，带图的多轮对话，前缀复用会比纯文本差，所以我的 27B 配置是纯文本，用 -m 加载，不加 mmproj。
 
-**📎 展开阅读：**槽位调度和提示缓存的命中规则，在 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)。
+**📎 展开阅读**：槽位调度和提示缓存的命中规则，在 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)。
 
 > 🔑 **本章要点**：-np 不写是 4 槽共用 KV，27B 的 DeltaNet 状态却是 4 份，单卡写 -np 1。提示缓存单条超过 -cram 就整条跳过，27B 64K f16 KV 的一条是 9.07 GiB，超了。mmproj 占 0.87 GiB，不看图就用 -m 加载、不写 -mm。
 
-# 第 7 章 · decode 速度只能推一个区间
+# 第 7 章：decode 速度只能推一个区间
 
 ## 7.1 上限是带宽除以每 token 要读的字节
 
@@ -295,13 +295,13 @@ llama-bench -m models/qwen3-32b/Qwen_Qwen3-32B-IQ4_XS.gguf \
 #   load_tensors: offloaded 65/65 layers to GPU
 ```
 
-**📎 展开阅读：**部分卸载时怎么挑留在内存的张量，MoE 和稠密模型各自的 -ot 写法，在 [LCPP-11｜内部｜GPU 卸载与 MoE：-ngl、专家放置、fit 和专家缓存](./11-gpu-offload-moe.md)。
+**📎 展开阅读**：部分卸载时怎么挑留在内存的张量，MoE 和稠密模型各自的 -ot 写法，在 [LCPP-11｜内部｜GPU 卸载与 MoE：-ngl、专家放置、fit 和专家缓存](./11-gpu-offload-moe.md)。
 
 > 🔑 **本章要点**：decode 上限 = 显存带宽 ÷ 每 token 要读的字节。4090 上 32B Q4_K_M 上限 51.0，预测 36.6 到 42.5 t/s；27B UD-Q4_K_XL 上限 57.4，预测 41.1 到 47.8。效率系数下限取 7B 实测，上限取社区 27B 实测。卸 5% 到内存就从 43.4 掉到 28.7。
 
-# 第 8 章 · 32B 加草稿：拿上下文换速度
+# 第 8 章 32B 加草稿：拿上下文换速度
 
-## 8.1 加速上限怎么算
+## 8.1 加速上限的计算方法
 
 投机解码让一个便宜的草稿先猜几个 token，目标模型一次前向把它们一起验证，接受的直接输出，第一个猜错的位置换成目标模型自己的结果。只要按规则接受和重采样，输出分布和目标模型单独生成完全一样[[26]](https://arxiv.org/abs/2211.17192)。decode 受带宽限制时，验证 3 个 token 和验证 1 个耗时差不多，所以猜中的越多越划算。
 
@@ -346,11 +346,11 @@ llama-server -m models/qwen3-32b/Qwen_Qwen3-32B-IQ4_XS.gguf -c 32000 -ngl 99 -fa
 #   draft acceptance = 0.45000 (  450 accepted /  1000 generated), mean len =  1.90
 ```
 
-**📎 展开阅读：**投机解码的接受和重采样规则、草稿长度怎么调，在 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md)。
+**📎 展开阅读**：投机解码的接受和重采样规则、草稿长度怎么调，在 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md)。
 
 > 🔑 **本章要点**：加速上限 = 每轮输出 token 数 ÷（1 + 草稿次数 × 相对耗时）。0.6B 草稿在 32B Q4_K_M 上让上下文从 27,648 掉到 12,544，草稿 KV 改 q8_0 回到 15,872。EAGLE-3 猜得准，但要自己转 GGUF。社区数据里加草稿变慢的例子不少，开之前先在自己的提示上看 mean len。
 
-# 第 9 章 · 27B 用自带的 MTP 头，草稿长度从 2 起步
+# 第 9 章：27B 用自带的 MTP 头，草稿长度从 2 起步
 
 ## 9.1 MTP 头是模型自带的草稿
 
@@ -392,7 +392,7 @@ llama-server -m models/qwen38-27b/Qwen3.8-27B-UD-Q4_K_XL.gguf \
 
 > 🔑 **本章要点**：MTP 头是模型自带的单层草稿，Q4_0 文件 1.37 GB，放在 unsloth 仓库的 MTP/ 子目录，要用 -md 指定。DeltaNet 状态按 1 加草稿长度分配，单槽草稿 2 时 64K 合计 20.83 GiB。草稿 KV 缺省 f16，写 -ctkd、-ctvd q8_0。mean len 长期低于 1.5 就关掉。
 
-# 第 10 章 · 怎么选与上线清单
+# 第 10 章：选型与上线清单
 
 ## 10.1 两套配置
 

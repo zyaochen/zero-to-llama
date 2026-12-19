@@ -6,21 +6,21 @@
 >
 > **代码**：[zero-to-llama/15-multimodal](../15-multimodal)。本篇不启动 llama-server，也不启动任何监听端口的程序。mm_probe.cpp 直接调 libmtmd：count 只走预处理和切块，time 真跑编码和解码，再用同样多的文本 token 做预填充对照；mm_tokens.py 按源码复刻三种模型的 token 计数，test_mm.py 的 11 个用例和 count 日志逐条对账。llama-mtmd-cli 用仓库自带的测试图和测试音频跑了看图说话和转写。视频要外部 ffmpeg，本机没装，未实测；server 的多模态行为只读了源码和 PR。基线是主干 0ec4027，模型是 SmolVLM2-256M、LFM2-VL-450M 和 Qwen3-ASR-0.6B，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **多模态是两份 GGUF。**语言模型一份，mmproj 一份装编码器和投影器；libmtmd 把提示里的媒体标记换成一段嵌入，语言模型只当它是一串普通位置[[1]](https://github.com/ggml-org/llama.cpp/pull/12849)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd.cpp)。
-- **CPU 上首 token 的时间主要花在编码器。**640x488 的测试图，SmolVLM2 编码 13.6 秒，把嵌入喂进语言模型只要 1.9 秒；同样多的 token，图片比文本贵 12 到 15 倍，LFM2 贵 2.5 到 3 倍[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd-helper.cpp)。
-- **贵多少取决于几个 patch 合成一个 token。**两个编码器每个 patch 都花 0.7 到 0.8 ms，SmolVLM2 把 16 个 patch 合成 1 个 token，LFM2 只合 4 个，所以按 token 算 SmolVLM2 的编码贵 4 倍多[[4]](https://arxiv.org/abs/1609.05158)[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/clip.cpp)。
-- **SmolVLM2 会把小图放大。**缺省先把长边放到 2048 再切 512 的块，256x256 也变成 17 块、1088 token；--image-max-tokens 64 时编码快 8.3 倍，测试图上还少说错一个年份[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd-image.cpp)[[7]](https://github.com/ggml-org/llama.cpp/pull/13050)。
-- **LFM2 把上限调低反而更贵。**切块门槛跟着上限降，640x488 从 234 token 变成 1590 token；要省 token 就把图先缩小[[8]](https://github.com/ggml-org/llama.cpp/pull/19454)[[9]](https://github.com/ggml-org/llama.cpp/pull/30840)。
-- **换 mmproj 要重数 token。**SmolVLM2 的 f16 mmproj 是早期转换，没带 preproc_image_size，同一张 640x488 只算 128 token，Q8_0 那份算 1088[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/clip.cpp)。
-- **音频每秒 13 个 token。**Qwen3-ASR 按 8 秒一窗切梅尔谱，每 100 帧出 13 个 token；server 里加载 mmproj 会关掉 --cache-reuse 和 --context-shift[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd-audio.cpp)[[11]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-context.cpp)。
+- **多模态是两份 GGUF**。语言模型一份，mmproj 一份装编码器和投影器；libmtmd 把提示里的媒体标记换成一段嵌入，语言模型只当它是一串普通位置[[1]](https://github.com/ggml-org/llama.cpp/pull/12849)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd.cpp)。
+- **CPU 上首 token 的时间主要花在编码器**。640x488 的测试图，SmolVLM2 编码 13.6 秒，把嵌入喂进语言模型只要 1.9 秒；同样多的 token，图片比文本贵 12 到 15 倍，LFM2 贵 2.5 到 3 倍[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd-helper.cpp)。
+- **贵多少取决于几个 patch 合成一个 token**。两个编码器每个 patch 都花 0.7 到 0.8 ms，SmolVLM2 把 16 个 patch 合成 1 个 token，LFM2 只合 4 个，所以按 token 算 SmolVLM2 的编码贵 4 倍多[[4]](https://arxiv.org/abs/1609.05158)[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/clip.cpp)。
+- **SmolVLM2 会把小图放大**。缺省先把长边放到 2048 再切 512 的块，256x256 也变成 17 块、1088 token；--image-max-tokens 64 时编码快 8.3 倍，测试图上还少说错一个年份[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd-image.cpp)[[7]](https://github.com/ggml-org/llama.cpp/pull/13050)。
+- **LFM2 把上限调低反而更贵**。切块门槛跟着上限降，640x488 从 234 token 变成 1590 token；要省 token 就把图先缩小[[8]](https://github.com/ggml-org/llama.cpp/pull/19454)[[9]](https://github.com/ggml-org/llama.cpp/pull/30840)。
+- **换 mmproj 要重数 token**。SmolVLM2 的 f16 mmproj 是早期转换，没带 preproc_image_size，同一张 640x488 只算 128 token，Q8_0 那份算 1088[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/clip.cpp)。
+- **音频每秒 13 个 token**。Qwen3-ASR 按 8 秒一窗切梅尔谱，每 100 帧出 13 个 token；server 里加载 mmproj 会关掉 --cache-reuse 和 --context-shift[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd-audio.cpp)[[11]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-context.cpp)。
 
 **📎 与系列其他文档的分工**：GGUF 的元数据怎么读见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)，量化类型怎么选见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)，KV cache 的账本见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)，CPU 线程见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)，server 的槽位和提示缓存见 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)。这篇只讲图片和音频进来以后多出的部分。
 
-# 第 1 章 · 两份 GGUF 和 libmtmd
+# 第 1 章：两份 GGUF 和 libmtmd
 
-## 1.1 一张图怎么变成嵌入
+## 1.1 图片转为嵌入的路径
 
 ![一张图怎么变成语言模型能吃的嵌入](assets/15-multimodal/fig-01.svg)
 
@@ -40,7 +40,7 @@
 
 两个视觉模型的 mmproj 都在 100 MiB 左右，和 166.9 MiB 的 SmolVLM2 语言模型是一个量级。小模型配多模态，编码器的分量不能当零头算。
 
-## 1.2 提示怎么切成块
+## 1.2 提示切分为文本块与媒体块
 
 mtmd_tokenize 拿到一段带媒体标记的提示，缺省标记是 \_\_media\_\_，按标记切开：文本部分照常分词，每个标记换成一个或多个媒体块[[17]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd.h)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd.cpp)。媒体块记着自己的 n_tokens 和 n_pos，大多数模型两者相等；Qwen2-VL 这类用 M-RoPE 的模型，一张图占的位置数比 token 数少。切块的模型一张图会出多个媒体块，块之间夹着模型训练时用的分隔 token：SmolVLM2 在每块前面写行号和列号，最后一块是总览图；LFM2 用起止标记包住整张图，缩略图前面另有一个标记。
 
@@ -48,7 +48,7 @@ mtmd_tokenize 拿到一段带媒体标记的提示，缺省标记是 \_\_media\_
 
 > 🔑 **本章要点**：mmproj 是第二份 GGUF，装编码器和投影器，小模型上它和语言模型差不多大。libmtmd 把提示切成文本块和媒体块，一张图可能是多个媒体块；数图片 token 就是数媒体块的 n_tokens。
 
-# 第 2 章 · 编码器和投影器
+# 第 2 章：编码器和投影器
 
 ## 2.1 从 ViT 到 SigLIP
 
@@ -56,7 +56,7 @@ mtmd_tokenize 拿到一段带媒体标记的提示，缺省标记是 \_\_media\_
 
 SigLIP 把 CLIP 的 softmax 对比损失换成逐对的 sigmoid 损失，不再需要全局归一化，4 块 TPUv4 训练 2 天就在 ImageNet 零样本上做到 84.5%，作者还发现 batch 到 32k 就够了[[20]](https://arxiv.org/abs/2303.15343)。SmolVLM2 和 LFM2-VL 的编码器都是这一路的 ViT，本机日志里两者都是 12 层、768 维、patch 16[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/clip.cpp)。
 
-## 2.2 编码器怎么接到语言模型上
+## 2.2 编码器接入语言模型的方式
 
 Flamingo 冻结视觉编码器和语言模型，在中间插交叉注意力层，让模型能读图文交错的输入[[21]](https://arxiv.org/abs/2204.14198)。BLIP-2 用一个 Q-Former 把图片压成固定数量的查询向量再喂给冻结的语言模型，零样本 VQAv2 比 Flamingo80B 高 8.7%，可训练参数少 54 倍[[22]](https://arxiv.org/abs/2301.12597)。
 
@@ -72,7 +72,7 @@ LLaVA 把这件事做得更直接：图片向量过一个投影层，变成和�
 
 > 🔑 **本章要点**：两个视觉编码器都是 12 层、768 维的 SigLIP 类 ViT，投影器把相邻 patch 拼起来再映射到语言模型维度。n_merge 决定几个 patch 合成一个 token：SmolVLM2 是 16 比 1，LFM2 是 4 比 1。
 
-# 第 3 章 · SmolVLM2：一张图切几块
+# 第 3 章 SmolVLM2：一张图切几块
 
 ## 3.1 缺省路径把小图放大
 
@@ -98,7 +98,7 @@ SmolVLM 在 PR #13050 里接进 libmtmd，预处理走 idefics3 这一支[[7]](h
 
 > 💡 **常见误区**：拿 SmolVLM2 评测时先看 mmproj 的元数据有没有 preproc_image_size。有它，小图会被放大到 2048 再切，一张图稳定在 576 到 1088 token；没有它，同一张图可能只有 128 token。两种 mmproj 混着比，速度和效果都不可比。
 
-# 第 4 章 · LFM2-VL：上限调低反而更多
+# 第 4 章 LFM2-VL：上限调低反而更多
 
 ## 4.1 动态分辨率的几条路
 
@@ -124,7 +124,7 @@ LFM2 的缺省上下限是 64 和 256 token，每个 token 对应 32x32 像素[[
 
 > 🔑 **本章要点**：LFM2 单图 64 到 256 token，超过上限面积 2 倍就切 512 的块，每块 256 token 加一张缩略图。门槛乘在上限上，所以上限压到 64，640x488 从 234 token 变成 1590。要省 token 先缩图，切块参数只能改 GGUF。
 
-# 第 5 章 · 图片 token 有多贵
+# 第 5 章：图片 token 有多贵
 
 ## 5.1 首 token 的时间花在编码器上
 
@@ -158,7 +158,7 @@ SmolVLM2 640x488 把嵌入喂进语言模型用了 1923 ms，同样 1088 个文�
 
 > 🔑 **本章要点**：同样多的 token，CPU 上 SmolVLM2 的图片比文本贵 12 到 15 倍，LFM2 贵 2.5 到 3 倍。两个编码器每个 patch 都是 0.7 到 0.8 ms，差别在几个 patch 合成一个 token。多模态请求的首 token 延迟主要看编码器。
 
-# 第 6 章 · 线程、批量和上限
+# 第 6 章：线程、批量和上限
 
 ![能调的三个旋钮：线程有用，批量没用，上限看模型](assets/15-multimodal/fig-05.svg)
 
@@ -180,13 +180,13 @@ SmolVLM2 640x488 缺省 1088 token、编码 13.6 秒。--image-max-tokens 256 �
 
 > 🔑 **本章要点**：编码器吃线程，4 线程快 3.8 倍；两个模型都不支持批量编码，批量接口一批只放一块，没有收益。SmolVLM2 的 --image-max-tokens 64 让编码快 8.3 倍，LFM2 不要压上限。
 
-# 第 7 章 · 音频：每秒 13 个 token
+# 第 7 章 音频：每秒 13 个 token
 
 ## 7.1 从 Ultravox 到 Qwen3-ASR
 
 音频编码器的主流来自 Whisper：Radford 等人用 68 万小时的弱标注音频训练编码器加解码器，输入是 16 kHz 的 log-Mel 谱[[37]](https://arxiv.org/abs/2212.04356)。多模态语言模型把 Whisper 式的编码器接到语言模型前面，做法和视觉一样。llama.cpp 的音频输入从 PR #13623 的 Ultravox 开始[[38]](https://github.com/ggml-org/llama.cpp/pull/13623)，现在 libmtmd 里有十几种音频投影器。
 
-我选 Qwen3-ASR-0.6B，技术报告说它覆盖 52 种语言，0.6B 版本在 128 并发下平均首 token 92 ms、每秒处理 2000 秒音频，这是厂商口径的 GPU 数字[[39]](https://arxiv.org/abs/2601.21337)。它的转换脚本在 PR #23081 修过一次，音频塔的张量名改了[[40]](https://github.com/ggml-org/llama.cpp/pull/23081)，早期转出的 GGUF 不一定能用。
+我选 Qwen3-ASR-0.6B，技术报告说它覆盖 52 种语言，0.6B 版本在 128 并发下平均首 token 92 ms、每秒处理 2000 秒音频，这是厂商口径的 GPU 数字[[39]](https://arxiv.org/abs/2601.21337)。它的转换脚本在 PR #23081 修过一次，音频塔的张量名改了[[40]](https://github.com/ggml-org/llama.cpp/pull/23081)，早期转出的 GGUF 可能无法加载。
 
 ## 7.2 窗口和 token 数
 
@@ -204,7 +204,7 @@ SmolVLM2 640x488 缺省 1088 token、编码 13.6 秒。--image-max-tokens 256 �
 
 > 🔑 **本章要点**：Qwen3-ASR 每 8 秒一窗、104 token，平均每秒 13 个，整秒处会多算一格。test-2.mp3 转写全对，预填充 6.2 秒。不写 -c 会按 65536 开 KV，内存紧时被 fit 自动降，日志里有提示。
 
-# 第 8 章 · 用 llama-mtmd-cli 实测
+# 第 8 章：用 llama-mtmd-cli 实测
 
 ## 8.1 两个模型看同一张图
 
@@ -232,7 +232,7 @@ LFM2 加上限 64，640x488 切成 6 块加缩略图，日志里 total 是 15，
 
 > 🔑 **本章要点**：测试图上缺省设置的两个模型都说错了日期。SmolVLM2 压到上限 64 后预填充快 8.7 倍，回答还念出了标题；LFM2 压上限后预填充慢 6.8 倍。单张图的结论只能当线索，评测要换自己的数据集。
 
-# 第 9 章 · server 里的多模态
+# 第 9 章：server 里的多模态
 
 ![多模态请求进了 server 以后](assets/15-multimodal/fig-07.svg)
 
@@ -252,7 +252,7 @@ server 把提示存成 server_tokens：文本是普通 token，媒体块占一�
 
 把这几条放在一起看，server 里的多模态请求最怕两件事：上下文开小了，一张大图把文本挤出去被拒；图片字节每次都变，前缀缓存形同虚设。前者按第 3、4 章的规则先算 token 再定 -c，后者在客户端固定图片的编码参数。
 
-# 第 10 章 · 少用图片 token 的研究
+# 第 10 章：少用图片 token 的研究
 
 ## 10.1 在语言模型里丢 token
 
@@ -266,7 +266,7 @@ ToMe 在 ViT 的每层把相似的 token 两两合并，不用训练就让 ViT-L
 
 这四种方法 0ec4027 里都没有实现，clip.cpp 只在一处注释里提到 token merging[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/clip.cpp)。我的推测是：剪枝要在语言模型中间改序列长度，和 llama.cpp 的 KV 布局、批处理、M-RoPE 位置都冲突；ToMe 要在每层插匹配和合并，ggml 图里没有现成的算子。眼下能用的省 token 手段，仍然只有第 3、4 章讲的上限和先缩图。
 
-# 第 11 章 · 怎么配与上线清单
+# 第 11 章：配置与上线清单
 
 ## 11.1 按场景配
 

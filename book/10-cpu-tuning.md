@@ -6,27 +6,27 @@
 >
 > **代码**：[zero-to-llama/10-cpu-tuning](../10-cpu-tuning)。cpu_probe.py 读 /proc 和 /sys，报物理核分组、NUMA、THP、mlock 上限、指令集，以及按源码规则哪些量化类型在这台机器上走 repack、哪些走 tiled，并给出 -t 和绑核掩码的起点；exp10.sh 跑十三组实验，只用 llama-bench、llama-completion 和 STREAM；test_cpu.py 是 11 个回归用例，解析逻辑用假的 /sys 目录树测，实测结论用 logs 核对。基线是主干 0ec4027，模型是 Qwen3-0.6B，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **-t 缺省是物理核数。**x86 Linux 上 common 数的是 thread_siblings 分组，这台机器是 2；prefill 加到 4 个逻辑核还在涨，decode 到 3 个线程就平了[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.cpp)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/development/token_generation_performance_tips.md)。
+- **-t 缺省是物理核数**。x86 Linux 上 common 数的是 thread_siblings 分组，这台机器是 2；prefill 加到 4 个逻辑核还在涨，decode 到 3 个线程就平了[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.cpp)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/development/token_generation_performance_tips.md)。
 - **绑核时线程数不能多于掩码。**--cpu-strict 1 把线程轮转分到掩码里的 CPU，3 个线程绑 2 个 CPU，pp32 只剩 5.5 t/s；同一个 llama-bench 进程里，绑核的亲和性还会残留到后面的测试[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/ggml-cpu.c)[[4]](https://man7.org/linux/man-pages/man2/sched_setaffinity.2.html)。
-- **别让线程去睡。**OMP_WAIT_POLICY=passive 或 GOMP_SPINCOUNT=0 让 tg 从 70.6 掉到 47 左右；--poll 和 --prio 在空闲机器上差别都在噪声内[[5]](https://gcc.gnu.org/onlinedocs/libgomp/OMP_005fWAIT_005fPOLICY.html)[[6]](https://gcc.gnu.org/onlinedocs/libgomp/GOMP_005fSPINCOUNT.html)。
+- **别让线程去睡**。OMP_WAIT_POLICY=passive 或 GOMP_SPINCOUNT=0 让 tg 从 70.6 掉到 47 左右；--poll 和 --prio 在空闲机器上差别都在噪声内[[5]](https://gcc.gnu.org/onlinedocs/libgomp/OMP_005fWAIT_005fPOLICY.html)[[6]](https://gcc.gnu.org/onlinedocs/libgomp/GOMP_005fSPINCOUNT.html)。
 - **-t 管 decode，-tb 管 prefill。**-t 2 -tb 4 的 prompt eval 是 316 t/s，-t 4 -tb 2 只有 234；ubatch 低于 64 时 prefill 吃亏[[7]](https://github.com/ggml-org/llama.cpp/pull/27138)[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/arg.cpp)。
-- **repack 帮 Q4_0，拖慢 K 系列的 prefill。**Q4_0 的 pp128 从 354 涨到 510，Q4_K_M 从 690 掉到 531，因为 repack 过的权重进不了 tiled 矩阵乘[[9]](https://github.com/ggml-org/llama.cpp/pull/10446)[[10]](https://github.com/ggml-org/llama.cpp/pull/27851)。
-- **邻居抢一个超线程就能让 -t 4 塌掉。**CPU 3 上跑一个死循环，-t 4 的 decode 从 78.6 掉到 5.4，-t 3 是 69.2；另一个物理核跑 STREAM，decode 掉三成[[11]](https://arxiv.org/abs/2505.06461)。
-- **decode 的上限是带宽除以字节。**STREAM 测得 33 GB/s，Q4_K_M 每 token 读 391 MB，上限约 85 t/s，实测 71 到 75；mmap 是最快的加载方式[[12]](https://dl.acm.org/doi/10.1145/1498765.1498785)[[13]](https://www.cs.virginia.edu/stream/ref.html)。
+- **repack 帮 Q4_0，拖慢 K 系列的 prefill**。Q4_0 的 pp128 从 354 涨到 510，Q4_K_M 从 690 掉到 531，因为 repack 过的权重进不了 tiled 矩阵乘[[9]](https://github.com/ggml-org/llama.cpp/pull/10446)[[10]](https://github.com/ggml-org/llama.cpp/pull/27851)。
+- **邻居抢一个超线程就能让 -t 4 塌掉**。CPU 3 上跑一个死循环，-t 4 的 decode 从 78.6 掉到 5.4，-t 3 是 69.2；另一个物理核跑 STREAM，decode 掉三成[[11]](https://arxiv.org/abs/2505.06461)。
+- **decode 的上限是带宽除以字节**。STREAM 测得 33 GB/s，Q4_K_M 每 token 读 391 MB，上限约 85 t/s，实测 71 到 75；mmap 是最快的加载方式[[12]](https://dl.acm.org/doi/10.1145/1498765.1498785)[[13]](https://www.cs.virginia.edu/stream/ref.html)。
 
 **📎 与系列其他文档的分工**：本篇只讲 CPU 后端。解码为什么受带宽限制、STREAM 怎么测见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；llama-bench 的用法和噪声见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；GGUF 里张量怎么排、mmap 映射的是什么见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)；计算图和节点数见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)；后端怎么选见 [LCPP-06｜内部｜后端与编译：CPU 变体、BLAS、repack 和 GPU 架构](./06-backends-build.md)；量化格式本身见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)；KV cache 见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)；采样耗时见 [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md)。GPU 卸载放在 LCPP-11，多机放在 LCPP-12。
 
-# 第 1 章 · 拓扑和缺省线程数
+# 第 1 章：拓扑和缺省线程数
 
 ## 1.1 先看机器
 
 调参之前我先跑一遍 cpu_probe.py。这台机器有 4 个逻辑 CPU，thread_siblings_list 分成 [0,1] 和 [2,3] 两组，也就是 2 个物理核各带 2 个超线程。NUMA 节点只有一个。THP 是 madvise，numa_balancing 是 0，RLIMIT_MEMLOCK 是 8192 KiB。指令集有 AVX2、AVX512F、AVX512_VNNI 和 AVX512VL。超线程共享一个核的执行单元和 L1、L2，矩阵乘这种吃满 SIMD 的负载，两个超线程加起来通常只比一个多一点[[14]](https://people.freebsd.org/~lstewart/articles/cpumemory.pdf)。
 
-云上的 vCPU 编号不一定连续。有的机器把 0 和 4 编成一对，有的把 0 和 1 编成一对，绑核掩码要按 thread_siblings_list 算，不能想当然写 0x3。cpu_probe 只取每组的第一个 CPU 拼掩码，这台是 0x5，测试里也覆盖了 0 和 4 成对的情况。
+云上的 vCPU 编号可能并不连续。有的机器把 0 和 4 编成一对，有的把 0 和 1 编成一对，绑核掩码要按 thread_siblings_list 算，不能想当然写 0x3。cpu_probe 只取每组的第一个 CPU 拼掩码，这台是 0x5，测试里也覆盖了 0 和 4 成对的情况。
 
-## 1.2 llama.cpp 怎么定缺省的 -t
+## 1.2 llama.cpp 缺省 -t 的计算规则
 
 cpuparams.n_threads 的缺省值来自 common_cpu_get_num_math。x86 Linux 上它遍历每个 CPU 的 thread_siblings，数有多少个不同的集合，就是物理核数；遇到大小核混合的 Intel 处理器还有一个分支，只数性能核[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.cpp)。所以这台机器上不写 -t 时是 2，不是 4。
 
@@ -38,7 +38,7 @@ cpuparams.n_threads 的缺省值来自 common_cpu_get_num_math。x86 Linux 上�
 
 > 🔑 **本章要点**：先用 cpu_probe 看物理核分组、NUMA 和指令集。llama.cpp 缺省 -t 是物理核数，这台 4 vCPU 的机器上是 2；绑核掩码按 thread_siblings_list 取每个核的第一个超线程。
 
-# 第 2 章 · 线程数
+# 第 2 章：线程数
 
 ## 2.1 一步前向里的线程
 
@@ -54,7 +54,7 @@ CPU 后端按计算图逐个节点执行，每个节点的工作按行切给所�
 
 t 1 的三轮几乎一样，都在 152 到 153 之间；t 3 和 t 4 的 prefill 在两档之间跳，OpenMP 的 t 4 三轮是 499、382、405，自带线程池是 538、538、408。我的判断是线程落在哪几个超线程上每次不一样，两个线程挤一个物理核的那轮就慢。所以测 t 3、t 4 时只跑一轮很容易得出相反的结论。
 
-## 2.3 两种构建怎么选
+## 2.3 两种线程池构建的取舍
 
 两种构建在 decode 上几乎一样，t 4 时 OpenMP 75.1，自带线程池 72.3；prefill 在 t 4 时自带线程池快一些，495 对 429，但三轮里有一轮掉回 408，和 OpenMP 的好轮次差不多。自带线程池的 barrier 在 2024 年专门为线程多的机器改过一次[[20]](https://github.com/ggml-org/llama.cpp/pull/9598)，现在源码里 n_barrier 和 n_barrier_passed 各占一个缓存行，减少核多时的争用；4 个线程时这点差别看不出来。
 
@@ -62,7 +62,7 @@ t 1 的三轮几乎一样，都在 152 到 153 之间；t 3 和 t 4 的 prefill 
 
 > 🔑 **本章要点**：prefill 随线程数涨到 4 个逻辑核，decode 到 3 个线程就平了，t 4 只比 t 3 快 5%。t 3、t 4 的结果在两档之间跳，至少测三轮，每个组合单独起进程。
 
-# 第 3 章 · 绑核
+# 第 3 章：绑核
 
 ## 3.1 -C 和 --cpu-strict
 
@@ -84,7 +84,7 @@ sticky 组专门复现这个坑：同一进程里先跑 -C 0x5 strict，再跑�
 
 > 🔑 **本章要点**：strict 模式下每个线程轮转绑到掩码里的一个 CPU。线程数不超过掩码时，绑核只让结果更稳；超了就慢两个数量级。同一个 llama-bench 进程里的亲和性会残留到后面的测试。
 
-# 第 4 章 · 等待策略
+# 第 4 章：等待策略
 
 ## 4.1 三层等待
 
@@ -102,7 +102,7 @@ t 4 下，OpenMP 缺省的 tg32 是 70.6 t/s。OMP_WAIT_POLICY=passive 掉到 47
 
 --poll 0、50、100 的 tg32 在 77 到 81 之间，两轮之间最大差 9 t/s，看不出趋势；--prio 0 和 2 是 75.7 和 77.3。这台机器上除了推理没有别的负载，线程本来就不会被抢，提高优先级没有可抢的对象。
 
-**📎 展开阅读：**有人会在容器启动脚本里写 OMP_WAIT_POLICY=passive，为的是空闲时不占 CPU。对 llama.cpp 这类每 token 几百次同步的负载，这个设置直接让 decode 掉三成。空闲时不占 CPU 是缺省行为就能做到的：libgomp 自旋 30 万次以后自己会睡。
+**📎 展开阅读**：有人会在容器启动脚本里写 OMP_WAIT_POLICY=passive，为的是空闲时不占 CPU。对 llama.cpp 这类每 token 几百次同步的负载，这个设置直接让 decode 掉三成。空闲时不占 CPU 是缺省行为就能做到的：libgomp 自旋 30 万次以后自己会睡。
 
 ## 4.3 什么时候该动它们
 
@@ -112,7 +112,7 @@ t 4 下，OpenMP 缺省的 tg32 是 70.6 t/s。OMP_WAIT_POLICY=passive 掉到 47
 
 > 🔑 **本章要点**：真正影响速度的是让线程去睡：passive 和 GOMP_SPINCOUNT=0 让 tg 掉三成多。KMP_BLOCKTIME 对 GCC 构建无效，--poll 和 --prio 在空闲机器上差别在噪声内。
 
-# 第 5 章 · -t、-tb 和 ubatch
+# 第 5 章：-t、-tb 和 ubatch
 
 ## 5.1 两个线程池
 
@@ -138,7 +138,7 @@ common 初始化时比较两组参数，一样就只建一个池；不一样就�
 
 > 🔑 **本章要点**：-tb 管 prefill，-t 管 decode，两段各看各的参数；长提示词场景可以把 -tb 设大。-ub 低于 64 时 prefill 明显变慢，128 以上就平了，缺省 512 不用改。
 
-# 第 6 章 · repack
+# 第 6 章：repack
 
 ## 6.1 把权重换个排法
 
@@ -164,7 +164,7 @@ decode 两档几乎一样，Q2_K 打开 repack 反而从 79 涨到 87。Q6_K 和
 
 > 🔑 **本章要点**：repack 加载时把几行的块交错重排，Q4_0 的 prefill 快 44%。但 repack 过的 Q4_K、Q2_K 进不了 tiled，pp128 慢 23% 到 37%；decode 两档差不多。
 
-# 第 7 章 · tiled 和三条路径
+# 第 7 章：tiled 和三条路径
 
 ## 7.1 tiled 管什么
 
@@ -186,9 +186,9 @@ Q6_K 没有 repack，前两档走的都是 tiled，结果一样；关掉 tiled �
 
 decode 只有一行，不够 tiled 的门槛，Q4_K 和 Q6_K 三档走的都是 vec_dot。Q6_K 的 tg16 三档是 50.5、56.6、62.8，路径完全一样却差了两成，这就是这组实验的噪声量级，看 tg 的差别时要拿它打折扣。Q4_0 不一样，repack 的 tg16 是 83.5，另外两档 66 和 67，因为 repack 有专门的单行 gemv，decode 也受益。
 
-> 🔑 **本章要点**：tiled 收 K 系列和多数 IQ 类型，至少 8 行才启用，被 repack 过的权重不进。Q4_K 在 8 行时 repack 快，32 行以上 tiled 快；vec_dot 不随行数涨，是最慢的兜底。
+> 🔑 **本章要点**：tiled 收 K 系列和多数 IQ 类型，至少 8 行才启用，被 repack 过的权重不进。Q4_K 在 8 行时 repack 快，32 行以上 tiled 快；vec_dot 不随行数涨，是最慢的回退路径。
 
-# 第 8 章 · 邻居
+# 第 8 章：邻居
 
 ## 8.1 一个超线程被占
 
@@ -206,17 +206,17 @@ decode 只有一行，不够 tiled 的门槛，Q4_K 和 Q6_K 三档走的都是 
 
 这种干扰调线程数也躲不开，只能换机器或者把推理和吃带宽的任务分到不同的 NUMA 节点上。我在容器里部署时会先看同一台宿主机上有没有数据处理一类的任务，再决定 decode 的预期。
 
-## 8.3 怎么发现邻居
+## 8.3 排查邻居干扰的方法
 
 邻居的影响不会出现在 llama.cpp 的日志里，只表现为速度不稳。我的办法是在服务旁边定时跑一个很短的 llama-bench，-p 0 -n 16，记下 tg，和上线前在同一台机器上测的基线比。掉到基线的一半以下，多半是有进程在抢推理线程的 CPU；掉两三成而 prefill 不怎么动，多半是带宽被抢。
 
 前一种可以靠减少线程数躲开，后一种只能挪机器。云上的虚拟机还要多看一项：宿主机超卖时，同一个物理核的另一个超线程可能分给了别的租户，表现和本章的死循环一样，这时 -t 设成物理核数的好处更明显。
 
-**📎 展开阅读：**这也是我不把 -t 设成全部逻辑核的原因。没有邻居时，-t 4 比 -t 3 的 decode 只快 5%；有一个邻居时，-t 4 只有 -t 3 的十三分之一。缺省用物理核数，看似浪费了超线程，换来的是对邻居不敏感。
+**📎 展开阅读**：这也是我不把 -t 设成全部逻辑核的原因。没有邻居时，-t 4 比 -t 3 的 decode 只快 5%；有一个邻居时，-t 4 只有 -t 3 的十三分之一。缺省用物理核数，看似浪费了超线程，换来的是对邻居不敏感。
 
 > 🔑 **本章要点**：一个超线程被占，-t 4 的 decode 从 78.6 掉到 5.4，-t 3 几乎不受影响。另一个物理核跑 STREAM，decode 掉三成，prefill 只掉 10%。线程数留出余地比多一个线程稳。
 
-# 第 9 章 · 解码上限
+# 第 9 章：解码上限
 
 ## 9.1 带宽除以字节
 
@@ -242,7 +242,7 @@ cpu_probe 接受 --model-gib 和 --bw-gbps 两个参数，直接算出上限，�
 
 > 🔑 **本章要点**：decode 上限 = 带宽 ÷ 每 token 读的字节，这台机器 33 GB/s，Q4_K_M 上限约 85 t/s。3 个线程以后实测到上限的 83% 到 93%，再调线程没处可涨，只能换更小的量化。
 
-# 第 10 章 · 加载方式、mlock、大页和 NUMA
+# 第 10 章：加载方式、mlock、大页和 NUMA
 
 ## 10.1 四种加载方式
 
@@ -274,11 +274,11 @@ mlock 锁住的页不会被换出，受 RLIMIT_MEMLOCK 限制[[35]](https://man7
 
 模型比内存大时，mmap 让它也能跑，代价是每个 token 都要从盘上缺页读回权重，decode 变成受磁盘带宽限制。Apple 的 LLM in a flash 专门研究这种情形：只从闪存加载稀疏激活的那部分神经元，用滑动窗口复用最近加载的权重，能跑两倍于 DRAM 的模型[[38]](https://arxiv.org/abs/2312.11514)。llama.cpp 没有做这类稀疏加载，内存放不下时我会先换更小的量化。
 
-**📎 展开阅读：**mmap 的 RSS 偏大不等于真的占了那么多内存。文件页是共享的、可回收的，同一台机器起多个进程读同一个 GGUF，页缓存只有一份；none 和 dio 每个进程各一份匿名内存。部署多个副本时，mmap 省下的内存比单进程的 RSS 数字显示的多。
+**📎 展开阅读**：mmap 的 RSS 偏大不等于真的占了那么多内存。文件页是共享的、可回收的，同一台机器起多个进程读同一个 GGUF，页缓存只有一份；none 和 dio 每个进程各一份匿名内存。部署多个副本时，mmap 省下的内存比单进程的 RSS 数字显示的多。
 
 > 🔑 **本章要点**：缺省 mmap 最快，多进程共享页缓存；dio 在 fuse 上慢四五倍。mlock 失败只警告，要看日志。THP 管不到 mmap 的文件页，小模型上大页没有可测的收益。单节点机器上 --numa 是空操作。
 
-# 第 11 章 · 怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按参数选
 

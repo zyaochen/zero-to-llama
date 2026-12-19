@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/04-gguf](../04-gguf)。gguf_check.py 出分段账本和 17 道合法性检查，gguf_diff.py 比较两个文件，gguf_write.py 造合法和损坏的样本，test_gguf.py 有 26 个用例，全部只用 Python 标准库。基线是主干 0ec4027，模型是 Qwen3-0.6B，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **一个 GGUF 文件 98.77% 是张量数据，元数据不到 6 MB。**文件头 24 字节，KV 段 5.93 MB，张量信息 18 KB，补齐到 32 字节对齐后数据段从 5,951,872 开始。读前 6 MB 就知道每个张量在哪[[1]](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/gguf.cpp)。
-- **KV 段几乎全是分词器。**merges、tokens、token_type 三个数组占 KV 段的 99.9%，决定模型形状的 qwen3.\* 只有 10 个键、411 字节。聊天模板 4,211 字节，用 Jinja 写成，可以单独替换。
-- **Q4_K_M 里最大的张量是 output。**它是 Q6_K，121.7 MiB，约占文件 26%；28 层里有 14 层的 attn_v 和 ffn_down 也升到 Q6_K。Qwen3 共享输入输出词表，加载代码在缺这个张量时会退回 token_embd[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-quant.cpp)[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/models/qwen3.cpp)。
-- **加载前要过 17 道检查。**16 道在 gguf.cpp，1 道在模型加载器。gguf_check.py 逐条照抄，每一条在 test_gguf.py 里都有一个坏文件用例，报错能直接对到源码行号。
-- **磁盘比读法更要紧。**同一个文件放在网络盘上，mmap 1.6 s，O_DIRECT 7.2 s；拷到本地盘热缓存，mmap 371 ms。本地盘上三种读法差两三倍，网络盘和本地盘之间差四倍以上。
-- **mmap 下开 repack 会多占 200 MiB。**repack 把 168 个 Q4_K 矩阵复制到一块 204.75 MiB 的匿名内存里重排，原来的文件页白映射了。关掉 repack，峰值 RSS 从 782 MiB 降到 581 MiB，加载从 371 ms 降到 175 至 192 ms。
-- **分卷不改变张量字节。**按 200M 切三卷，加载时间差不到 2%；合并回来比原文件多 96 字节，张量的 xxh64 一位不差[[5]](https://github.com/ggml-org/llama.cpp/pull/6135)[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/examples/gguf-hash/gguf-hash.cpp)。
+- **一个 GGUF 文件 98.77% 是张量数据，元数据不到 6 MB**。文件头 24 字节，KV 段 5.93 MB，张量信息 18 KB，补齐到 32 字节对齐后数据段从 5,951,872 开始。读前 6 MB 就知道每个张量在哪[[1]](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/gguf.cpp)。
+- **KV 段几乎全是分词器**。merges、tokens、token_type 三个数组占 KV 段的 99.9%，决定模型形状的 qwen3.\* 只有 10 个键、411 字节。聊天模板 4,211 字节，用 Jinja 写成，可以单独替换。
+- **Q4_K_M 里最大的张量是 output**。它是 Q6_K，121.7 MiB，约占文件 26%；28 层里有 14 层的 attn_v 和 ffn_down 也升到 Q6_K。Qwen3 共享输入输出词表，加载代码在缺这个张量时会退回 token_embd[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-quant.cpp)[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/models/qwen3.cpp)。
+- **加载前要过 17 道检查**。16 道在 gguf.cpp，1 道在模型加载器。gguf_check.py 逐条照抄，每一条在 test_gguf.py 里都有一个坏文件用例，报错能直接对到源码行号。
+- **磁盘比读法更要紧**。同一个文件放在网络盘上，mmap 1.6 s，O_DIRECT 7.2 s；拷到本地盘热缓存，mmap 371 ms。本地盘上三种读法差两三倍，网络盘和本地盘之间差四倍以上。
+- **mmap 下开 repack 会多占 200 MiB**。repack 把 168 个 Q4_K 矩阵复制到一块 204.75 MiB 的匿名内存里重排，原来的文件页白映射了。关掉 repack，峰值 RSS 从 782 MiB 降到 581 MiB，加载从 371 ms 降到 175 至 192 ms。
+- **分卷不改变张量字节**。按 200M 切三卷，加载时间差不到 2%；合并回来比原文件多 96 字节，张量的 xxh64 一位不差[[5]](https://github.com/ggml-org/llama.cpp/pull/6135)[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/examples/gguf-hash/gguf-hash.cpp)。
 
 **📎 与系列其他文档的分工**：本篇只讲文件和加载。加载日志里三项内存怎么读，见 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md)；加载完以后速度上限怎么算，见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；加载时间怎么测才有可比性，见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；Q4_K、Q6_K 这些块格式本身和配方怎么选，见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。计算图和调度器放在 LCPP-05，CPU 线程和 NUMA 调优放在 LCPP-10。
 
-# 第 1 章 · 为什么要拆开 GGUF
+# 第 1 章：拆解 GGUF 的动机与方法
 
 ## 1.1 一个文件装下整个模型
 
@@ -36,7 +36,7 @@ Hugging Face 上的原始权重一般是 safetensors 加一堆 json：config.jso
 
 模型是 Qwen3-0.6B[[10]](https://arxiv.org/abs/2505.09388)，28 层，隐藏维度 1024，16 个 query 头、8 个 KV 头，词表 151,936[[11]](https://huggingface.co/Qwen/Qwen3-0.6B)。我用 convert_hf_to_gguf.py 从 Hugging Face 权重转出 bf16 的 GGUF[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/convert_hf_to_gguf.py)，再用 llama-quantize 出 Q4_K_M。转换脚本靠 gguf-py 的 GGUFWriter 写文件[[13]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/gguf-py/gguf/gguf_writer.py)，键名、张量名和每种量化类型的块大小都在 constants.py 里一张表[[14]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/gguf-py/gguf/constants.py)。
 
-# 第 2 章 · 文件分五段
+# 第 2 章：文件分五段
 
 ## 2.1 账本
 
@@ -70,7 +70,7 @@ KV 段和张量信息里的字符串都是 8 字节长度加 UTF-8 字节，没�
 
 gguf_dump.py 打印的 KV 和张量目录就是这样读出来的[[18]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/gguf-py/gguf/scripts/gguf_dump.py)。我自己写的 gguf_lite.py 走同一套规则，只是不依赖 numpy：数组超过一定长度时只记录起止偏移，不展开，这样 15 万个词的数组也只要几十毫秒。
 
-# 第 3 章 · KV 段：分词器占了 99.9%
+# 第 3 章 KV 段：分词器占了 99.9%
 
 ## 3.1 谁占地方
 
@@ -110,7 +110,7 @@ python3 gguf_diff.py models/q-Q4_K_M.gguf /tmp/new.gguf   # 只有两个 KV 变�
 
 > 🔑 **本章要点**：分词器三个数组占 KV 段 99.9%，模型形状只靠 10 个键。聊天模板是一段 Jinja，可以用 gguf_new_metadata.py 单独替换，代价是重写整个文件。
 
-# 第 4 章 · 张量目录和量化配方
+# 第 4 章：张量目录和量化配方
 
 ## 4.1 一条张量信息
 
@@ -134,11 +134,11 @@ Qwen3-0.6B 的 config.json 里 tie_word_embeddings 是 true，输入嵌入和输
 
 GGUF 里却同时有 token_embd 和 output 两张。llama-quantize 给 output 单独量化成 Q6_K，因为 token_embd 每步只取一行，可以压得狠一点，output 每步整张参与矩阵乘，精度更要紧。加载代码里 output 标为非必需，缺了就复用 token_embd[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/models/qwen3.cpp)。这意味着删掉 output 能省 122 MiB，代价是输出投影降到 Q4_K，我没有测过这样做的精度损失。
 
-**📎 展开阅读：**Q4_K 和 Q6_K 每个超级块怎么存 scale、min 和量化值，以及 output 改用 Q4_K 时困惑度的变化，见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。
+**📎 展开阅读**：Q4_K 和 Q6_K 每个超级块怎么存 scale、min 和量化值，以及 output 改用 Q4_K 时困惑度的变化，见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。
 
 > 🔑 **本章要点**：每层 11 个张量，共 311 个。output 一张 121.7 MiB，加上 token_embd 占数据段 45%。中间层按 use_more_bits 隔层升到 Q6_K。Qwen3 共享词表，output 缺了会退回 token_embd。
 
-# 第 5 章 · 加载前的 17 道检查
+# 第 5 章：加载前的 17 道检查
 
 ## 5.1 按读取顺序排
 
@@ -180,7 +180,7 @@ for i in range(n_t):
 
 ## 5.3 每条检查一个坏文件
 
-test_gguf.py 用 gguf_write.py 造样本：3 个合法文件，19 种坏法，2 个分卷键用例，1 个 mmap 对齐用例，设了 MODELS 环境变量时再加真实模型和只有文件头的夹具，一共 26 个。每种坏法只改一处字节，断言 gguf_check.py 报出的错误里含有预期的关键词。
+test_gguf.py 用 gguf_write.py 造样本：3 个合法文件，19 种坏法，2 个分卷键用例，1 个 mmap 对齐用例，设了 MODELS 环境变量时再加真实模型和只有文件头的测试样本，一共 26 个。每种坏法只改一处字节，断言 gguf_check.py 报出的错误里含有预期的关键词。
 
 ```bash
 python3 test_gguf.py
@@ -189,13 +189,13 @@ python3 test_gguf.py
 python3 gguf_check.py --json broken.gguf | python3 -m json.tool | grep -A2 errors
 ```
 
-只有文件头的夹具是个实用的技巧：把一个 30 GB 文件的前 8 MB 截下来，就得到一个能放进仓库的测试样本，KV 和张量目录完整，数据段缺失。gguf_check.py 会报截断，但分段账本和 KV 都能正常输出；gguf_diff.py 也能用它比较元数据。
+截断只留文件头是个实用的技巧：把一个 30 GB 文件的前 8 MB 截下来，就得到一个能放进仓库的测试样本，KV 和张量目录完整，数据段缺失。gguf_check.py 会报截断，但分段账本和 KV 都能正常输出；gguf_diff.py 也能用它比较元数据。
 
 > 💡 **常见误区**：gguf.cpp 不校验张量数据本身。字节翻转、量化值溢出这些问题，加载时一概不报，要么等推理输出出错，要么用 llama-gguf-hash 和发布方给的哈希对比。
 
 > 🔑 **本章要点**：17 道检查，16 道在 gguf.cpp，1 道在加载器且只管 mmap。gguf_check.py 逐条照抄并给出中文原因，test_gguf.py 每条一个坏文件。数据本身不校验，靠哈希。
 
-# 第 6 章 · 三种读法：mmap、普通读、O_DIRECT
+# 第 6 章 三种读法：mmap、普通读、O_DIRECT
 
 ## 6.1 load-mode 的来历
 
@@ -228,7 +228,7 @@ load_bench.sh 在两种磁盘上跑：模型放在家目录的网络盘上，和
 
 O_DIRECT 在网络盘上最吃亏：每次都要穿过网络从远端读，热缓存对它不起作用，三轮都在 7 秒以上。本地盘上它比 mmap 慢一倍多，因为每个张量都要先读进对齐缓冲，再拷进后端缓冲，还要多付一遍 repack。majflt 在所有情况下都在 140 左右，说明主要缺页都是 minflt，文件页早在页缓存或被预读进来了。
 
-**📎 展开阅读：**加载时间怎么测才能跨机器比较，冷热缓存怎么控制，见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)。
+**📎 展开阅读**：加载时间怎么测才能跨机器比较，冷热缓存怎么控制，见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)。
 
 ## 6.4 文献里的 mmap
 
@@ -240,7 +240,7 @@ O_DIRECT 在网络盘上最吃亏：每次都要穿过网络从远端读，热�
 
 > 🔑 **本章要点**：mmap 最快、能共享，普通读多一份拷贝，O_DIRECT 绕过页缓存。网络盘对本地盘的差距是四倍以上，本地盘上三种读法之间只差两三倍。
 
-# 第 7 章 · repack 的内存账
+# 第 7 章：repack 的内存账
 
 ## 7.1 多出来的 200 MiB
 
@@ -256,7 +256,7 @@ load_tensors:   CPU_REPACK model buffer size =   204.75 MiB
 ... token_embd.weight (and 142 others) cannot be used with CPU_REPACK
 ```
 
-## 7.2 为什么普通读没有这笔账
+## 7.2 普通读不额外增加内存的原因
 
 普通读本来就要把权重从文件拷进匿名内存，repack 是在拷的时候顺手重排，没有第二份，所以两种开关下 RSS 都是 581 MiB。mmap 下情况不同：文件页已经映射进来并算进了 RSS，repack 还要另开一块匿名内存放重排后的副本，被重排的那 205 MiB 文件页就白映射了。
 
@@ -277,7 +277,7 @@ python3 rss.py llama-completion -m q-Q4_K_M.gguf -lm mmap -nr -c 512 -n 1 -p hi 
 
 > 🔑 **本章要点**：mmap 下开 repack 另开 204.75 MiB 匿名内存放重排副本，RSS 从 581 涨到 782 MiB。普通读没有这笔账。小内存机器关 repack，大内存机器先在自己机器上测速度再定。
 
-# 第 8 章 · 比较两个文件
+# 第 8 章：比较两个文件
 
 ## 8.1 gguf_diff.py
 
@@ -309,9 +309,9 @@ IQ2_M 多出 4 个 quantize.imatrix.\* 键，记录量化时用的重要性矩�
 
 > 🔑 **本章要点**：gguf_diff.py 按段、KV、张量三层比较。Q4_K_M 到 IQ2_M 多 4 个 imatrix 键，126 个矩阵降到 IQ2_S，output 只降到 Q5_K。只读元数据，大文件也是秒级。
 
-# 第 9 章 · 分卷、合并和哈希
+# 第 9 章：分卷、合并和哈希
 
-## 9.1 为什么要切
+## 9.1 分卷的动机与命名规则
 
 Hugging Face 单个文件有大小上限，几十 GB 的模型一般切成若干卷上传。llama-gguf-split 在 2024 年 3 月加入，按批次切分和合并[[5]](https://github.com/ggml-org/llama.cpp/pull/6135)；随后模型加载器学会了直接读多卷文件，用户只要指定第一卷[[52]](https://github.com/ggml-org/llama.cpp/pull/6187)。卷名的格式是 前缀-00001-of-00003.gguf，llama.h 里的 llama_split_path 和 llama_split_prefix 负责拼和拆这个名字。
 
@@ -325,7 +325,7 @@ llama-gguf-split --merge /tmp/sp/q-00001-of-00003.gguf /tmp/merged.gguf
 
 ![切三卷再合并，张量字节一位不差](assets/04-gguf/fig-08.svg)
 
-**📎 展开阅读：**分卷文件在 Hugging Face 上怎么命名、加载器怎么按名字找齐各卷，见第 10 章的下载部分。
+**📎 展开阅读**：分卷文件在 Hugging Face 上怎么命名、加载器怎么按名字找齐各卷，见第 10 章的下载部分。
 
 ## 9.2 每一卷长什么样
 
@@ -354,11 +354,11 @@ llama-gguf-hash -c manifest.txt models/q-Q4_K_M.gguf   # 发布后对清单
 
 > 🔑 **本章要点**：gguf-split 按张量累计大小切卷，每卷是完整 GGUF，第一卷带全部 KV。合并后多 96 字节，按张量算的 xxh64 一致。分卷加载差不到 2%。
 
-# 第 10 章 · 远程下载和缓存
+# 第 10 章：远程下载和缓存
 
 ## 10.1 -hf 参数
 
-llama.cpp 可以直接从 Hugging Face 拉模型：-hf 用户名/仓库名，后面可以跟冒号加量化类型，比如 :Q4_K_M。不写量化类型时先找 Q4_K_M，找不到就取仓库里第一个 GGUF。仓库里有 mmproj 文件时会一起下载，--no-mmproj 关掉。Hub 上的 GGUF 页面列了每个文件的类型和大小，可以先看再选[[9]](https://huggingface.co/docs/hub/gguf)。
+llama.cpp 可以直接从 Hugging Face 拉模型：-hf 后接 owner/repo 形式的仓库标识，后面可以跟冒号加量化类型，比如 :Q4_K_M。不写量化类型时先找 Q4_K_M，找不到就取仓库里第一个 GGUF。仓库里有 mmproj 文件时会一起下载，--no-mmproj 关掉。Hub 上的 GGUF 页面列了每个文件的类型和大小，可以先看再选[[9]](https://huggingface.co/docs/hub/gguf)。
 
 ```bash
 llama-cli -hf Qwen/Qwen3-0.6B-GGUF:Q8_0 -p hi -n 8 -no-cnv
@@ -382,7 +382,7 @@ LLAMA_CACHE=/data/models llama-cli -hf Qwen/Qwen3-0.6B-GGUF -p hi -n 8 -no-cnv
 
 > 🔑 **本章要点**：-hf 默认找 Q4_K_M，支持断点续传、ETag 校验和分卷一起下。缓存目录用 LLAMA_CACHE 指到本地盘，下载完先跑检查、比较和哈希。
 
-# 第 11 章 · 怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按场景选
 

@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/11-gpu-offload-moe](../11-gpu-offload-moe)。本机没有 GPU。moe_trace.c 用 cb_eval 抓每个 token 在每层选中的专家；moe_cache_sim.py 回放这些路由，比较五种放法的命中率；vram_ledger.py 按 GGUF 张量表算显卡和主存各放多少，倒推最小的 -ncmoe，按源码规则估专家缓存的分组和槽位；这三件事和设备无关。exp11.sh 跑五组实验，test_offload.py 是 15 个回归用例。路由实验用 granite-3.1 的 1b-a400m 和 3b-a800m，显存账本另用 Qwen3-30B-A3B 的张量头，有卡时的速度引 PR 作者的数据，未在本机实测。基线是主干 0ec4027，模型是 Qwen3-0.6B，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
 - **-ngl N 从后往前数，输出层算一层。**-ngl 1 只放输出层，-ngl 25 才把 24 层的 granite-1b 全部放上卡；旧资料按旧计数写的数字要加一，最省事是写 all[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-model.cpp)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/arg.cpp)。
 - **-cmoe 和 -ncmoe 只是预制的 -ot 规则。**-ncmoe N 留的是前 N 层的专家，和 -ngl 方向相反；留在主存的专家有卡时进 CUDA_Host 锁页缓冲，不 repack[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.h)[[4]](https://github.com/ggml-org/llama.cpp/pull/15077)。
-- **先算账再调。**Qwen3-30B-A3B Q4_K_M 的专家占权重 94.6%，-ncmoe 每加一层省 349 MiB；16 GiB 卡留 1 GiB 余量，-ncmoe 至少 7，8 GiB 卡至少 32[[5]](https://github.com/ggml-org/llama.cpp/pull/14992)。
-- **32 个 token 是分界线。**批次不少于 32 个 token 时，主存里的专家被搬到卡上算；连续 32 个 token 已经用掉一层 87% 到 93% 的专家，搬整层不亏[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cuda/ggml-cuda.cu)[[7]](https://github.com/ggml-org/llama.cpp/pull/15346)。
-- **专家缓存每组至少给两倍单 token 用量。**回放里槽位正好一个 token 时，现行的 SLRU 命中率只有 LRU 的两到三成；两倍以上 SLRU 反超[[8]](https://github.com/ggml-org/llama.cpp/pull/30637)[[9]](https://doi.org/10.1109/2.268884)。
-- **缓存按张量布局分组。**Qwen3-30B-A3B 的 Q4_K_M 分成两组，各 24 层；PR 建议的 10% 缓存折成每组只有 1.61 倍，要到 2 倍得给 2100 MiB 左右[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-moe-cache.cpp)[[11]](https://github.com/ggml-org/llama.cpp/pull/29887)。
-- **--fit 看不见 CPU_REPACK。**纯 CPU 构建里 fit 的主存合计漏掉了 repack 后的权重，granite-1b 少算 53%；用户设了 -ngl 或 -ot 时 fit 直接放弃[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/fit.cpp)[[13]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/repack.cpp)。
+- **先算账再调**。Qwen3-30B-A3B Q4_K_M 的专家占权重 94.6%，-ncmoe 每加一层省 349 MiB；16 GiB 卡留 1 GiB 余量，-ncmoe 至少 7，8 GiB 卡至少 32[[5]](https://github.com/ggml-org/llama.cpp/pull/14992)。
+- **32 个 token 是分界线**。批次不少于 32 个 token 时，主存里的专家被搬到卡上算；连续 32 个 token 已经用掉一层 87% 到 93% 的专家，搬整层不亏[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cuda/ggml-cuda.cu)[[7]](https://github.com/ggml-org/llama.cpp/pull/15346)。
+- **专家缓存每组至少给两倍单 token 用量**。回放里槽位正好一个 token 时，现行的 SLRU 命中率只有 LRU 的两到三成；两倍以上 SLRU 反超[[8]](https://github.com/ggml-org/llama.cpp/pull/30637)[[9]](https://doi.org/10.1109/2.268884)。
+- **缓存按张量布局分组**。Qwen3-30B-A3B 的 Q4_K_M 分成两组，各 24 层；PR 建议的 10% 缓存折成每组只有 1.61 倍，要到 2 倍得给 2100 MiB 左右[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-moe-cache.cpp)[[11]](https://github.com/ggml-org/llama.cpp/pull/29887)。
+- **--fit 看不见 CPU_REPACK**。纯 CPU 构建里 fit 的主存合计漏掉了 repack 后的权重，granite-1b 少算 53%；用户设了 -ngl 或 -ot 时 fit 直接放弃[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/fit.cpp)[[13]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/repack.cpp)。
 
 **📎 与系列其他文档的分工**：本篇只讲单卡上的放置。decode 为什么受带宽限制见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；llama-bench 的用法和噪声见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；GGUF 的张量表见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)；后端和调度器怎么选设备见 [LCPP-06｜内部｜后端与编译：CPU 变体、BLAS、repack 和 GPU 架构](./06-backends-build.md)；量化格式见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)；KV cache 的大小见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)；CPU 上的线程和 repack 见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)。多卡和 RPC 放在 LCPP-12。
 
-# 第 1 章 · -ngl 到底放了哪几层
+# 第 1 章：-ngl 的分层计数规则
 
 ## 1.1 从后往前数
 
@@ -42,7 +42,7 @@
 
 > 🔑 **本章要点**：-ngl N 从输出层往前数，-ngl 1 只放输出层，全放要 n_layer + 1；写 all 最省事，但 --fit 就不会再替你调层数。照旧资料抄 -ngl 时要加一，加载日志的 offloaded N/M 可以核对。
 
-# 第 2 章 · 专家留在哪：-ot、-cmoe 和 -ncmoe
+# 第 2 章 专家留在哪：-ot、-cmoe 和 -ncmoe
 
 ## 2.1 三个参数是一回事
 
@@ -67,11 +67,11 @@ LLM_FFN_EXPS_REGEX = "\\.ffn_(up|down|gate|gate_up)_(ch|)exps"
 
 规则的目标是 CPU 时，加载器会在 CPU 那一串候选里挑，普通 CPU 缓冲排在最后：先是加速器缓冲，再是显卡驱动提供的锁页主存（CUDA_Host），然后是 repack 用的 CPU_REPACK，最后是普通 CPU。有卡时专家落在 CUDA_Host，拷到显卡时能走 DMA；开着 mmap 时锁页缓冲换成普通 CPU 缓冲，加载器打一次警告，建议 --load-mode none。只有加 --no-host 或者纯 CPU 构建，才会落进 CPU_REPACK。
 
-**📎 展开阅读：**加载日志开到 debug 级别，每个被覆盖的张量打一行 buffer type overridden to …，带大小和量化类型。我用这行核对规则有没有命中、落在哪个缓冲，比看显存总量直接。
+**📎 展开阅读**：加载日志开到 debug 级别，每个被覆盖的张量打一行 buffer type overridden to …，带大小和量化类型。我用这行核对规则有没有命中、落在哪个缓冲，比看显存总量直接。
 
 > 🔑 **本章要点**：-cmoe 和 -ncmoe 展开成 -ot 规则，规则按顺序匹配，第一条命中就停。-ncmoe 从第 0 层往后数。留在主存的专家有卡时进锁页缓冲，开着 mmap 退回普通缓冲，都不 repack。
 
-# 第 3 章 · 显存账本
+# 第 3 章：显存账本
 
 ## 3.1 一个 MoE 模型的显存去哪了
 
@@ -93,7 +93,7 @@ LLM_FFN_EXPS_REGEX = "\\.ffn_(up|down|gate|gate_up)_(ch|)exps"
 
 > 🔑 **本章要点**：MoE 的显存大头是专家，Qwen3-30B-A3B 占 94.6%，-cmoe 后显卡只剩 1.1 GiB。给定一块卡，用 --budget-mib 倒推最小 -ncmoe，余量留 1 GiB 给计算缓冲。
 
-# 第 4 章 · 专家在主存时怎么算
+# 第 4 章：专家留在主存时的执行路径
 
 ## 4.1 批次满 32 个 token 才搬上卡
 
@@ -115,7 +115,7 @@ PCIe 慢的机器上，搬权重可能比 CPU 算还慢。--no-op-offload 关掉
 
 > 🔑 **本章要点**：权重在主存的 MoE 层，批次不少于 32 个 token 时搬上卡算，只拷用到的专家；更小的批次留在 CPU。PCIe 慢时调大 GGML_OP_OFFLOAD_MIN_BATCH 或加 --no-op-offload。有张量覆盖时流水并行关闭。
 
-# 第 5 章 · 路由有多偏
+# 第 5 章：路由有多偏
 
 ## 5.1 抓路由
 
@@ -139,7 +139,7 @@ moe_trace.c 给 llama_context 挂一个 cb_eval 回调，名字是 ffn_moe_topk-
 
 > 🔑 **本章要点**：granite 的路由明显偏，最热 1/4 专家拿走近一半选择；相邻 token 有近一半专家相同。连续 32 个 token 用掉一层 84% 到 93% 的专家，prefill 搬整层，decode 适合缓存。
 
-# 第 6 章 · 五种放法的命中率
+# 第 6 章：五种放法的命中率
 
 ## 6.1 回放什么
 
@@ -163,7 +163,7 @@ granite-1b 在 wiki 上：2× 时 layers 0.500，hot 0.694，oracle 0.737，LRU 
 
 > 🔑 **本章要点**：同样的槽位，逐专家的放法比按层放多接住近两成读取。槽位少于一个 token 的用量时动态缓存完全失效；1× 时 LRU 接住的正好是相邻 token 的重合部分，SLRU 落后很多。
 
-# 第 7 章 · SLRU 为什么在 1× 时吃亏
+# 第 7 章：SLRU 在 1× 槽位下吃亏的原因
 
 ## 7.1 试用段和保护段
 
@@ -183,17 +183,17 @@ PR 讨论里作者也提到，槽位不到单 token 用量两倍时应该给警�
 
 > 🔑 **本章要点**：SLRU 的保护段只有一半槽位，1× 时装不下一个 token 的命中量，命中率只有 LRU 的两到三成；2× 以上反超 LRU。源码只在槽位少于 n_used 时警告，每组槽位要自己按两倍单 token 用量配。
 
-# 第 8 章 · 换领域和缓存分组
+# 第 8 章：换领域和缓存分组
 
 ## 8.1 用 wiki 的频次去钉代码
 
 ![用 wiki 的频次钉专家，换到代码上离上限最远](assets/11-gpu-offload-moe/fig-08.svg)
 
-静态钉专家要先统计频次，统计用的数据和线上请求不一定同分布。我用 wiki 的频次去钉生成代码和散文时的专家，--profile 指定频次来源，2× 槽位。代码上 hot 0.703，oracle 0.821，差 0.118，wiki 上统计的热专家到了代码上有一部分不热了；LRU 0.764、SLRU 0.783，反超 hot。散文和 wiki 接近，hot 0.696，oracle 0.746，只差 0.050，hot 仍比 LRU 和 SLRU 高 0.03 到 0.08。
+静态钉专家要先统计频次，离线统计用的数据和线上请求往往分布不同。我用 wiki 的频次去钉生成代码和散文时的专家，--profile 指定频次来源，2× 槽位。代码上 hot 0.703，oracle 0.821，差 0.118，wiki 上统计的热专家到了代码上有一部分不热了；LRU 0.764、SLRU 0.783，反超 hot。散文和 wiki 接近，hot 0.696，oracle 0.746，只差 0.050，hot 仍比 LRU 和 SLRU 高 0.03 到 0.08。
 
 LRU 和 SLRU 只看最近用过什么，不依赖事先的频次，领域越偏越占便宜。llama.cpp 选的是动态缓存，加上 -ot 做不到逐专家钉，这个选择在流量多变的服务上是对的。代码只有 256 个 token，这组数的噪声比 wiki 的 8192 个大，方向可信，具体差值不要外推。
 
-## 8.2 --moe-cache-mib 怎么分槽
+## 8.2 --moe-cache-mib 的分组与分槽规则
 
 ![--moe-cache-mib 按张量布局分组，槽位要按组算](assets/11-gpu-offload-moe/fig-09.svg)
 
@@ -209,13 +209,13 @@ LRU 和 SLRU 只看最近用过什么，不依赖事先的频次，领域越偏�
 
 同一个 PR 里，一位社区测试者在 AMD 卡上测到 ubatch ≤ 8 时命中率 85% 到 95%，大于 8 时只有 18% 左右[[11]](https://github.com/ggml-org/llama.cpp/pull/29887)，和第 5 章的并集统计对得上：批次一大，要的专家几乎是整层，缓存装不下。这些数字我没有复现，换模型和机器要重测。
 
-**📎 展开阅读：**这组数说明，在 PCIe 4.0 x16 的机器上，同样的显存给缓存比给固定的层划算：5090 上 --fit 把显存全给整层专家是 30.8 t/s，-cmoe 后把 19000 MiB 全给缓存是 67.8 t/s。原因在第 6 章那张图：按层放的命中率只等于上卡比例，缓存按路由换入，同样的字节接住的读取多。
+**📎 展开阅读**：这组数说明，在 PCIe 4.0 x16 的机器上，同样的显存给缓存比给固定的层划算：5090 上 --fit 把显存全给整层专家是 30.8 t/s，-cmoe 后把 19000 MiB 全给缓存是 67.8 t/s。原因在第 6 章那张图：按层放的命中率只等于上卡比例，缓存按路由换入，同样的字节接住的读取多。
 
 > 🔑 **本章要点**：缓存按张量布局分组，每组单独算槽位；Qwen3-30B-A3B Q4_K_M 分两组，PR 建议的 10% 只有 1.61×，2× 要 2100 MiB 左右。PR 作者的实测里缓存让 decode 快 1.57 到 2.20 倍，未在本机复现。
 
-# 第 9 章 · --fit 和它看不见的内存
+# 第 9 章：--fit 和它看不见的内存
 
-## 9.1 fit 怎么定参数
+## 9.1 fit 自动定参的流程
 
 --fit 是 2025 年加的，缺省开着，作用是在加载前把用户没设的参数调到正好装进显存[[36]](https://github.com/ggml-org/llama.cpp/pull/16653)。它先按当前参数试算每块设备的显存，给每块卡留出余量，缺省 1024 MiB，--fit-target 可以按卡改[[37]](https://github.com/ggml-org/llama.cpp/pull/18679)。装不下时先缩上下文，最小到 --fit-ctx，缺省 4096；还装不下就动层：先试把全部专家留在主存，看稠密部分能不能放下，再从后往前填稠密层，最后把专家一层层放回卡上，放不下的部分溢出到下一块卡或主存[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/fit.cpp)。
 
@@ -235,13 +235,13 @@ fit 只调用户没设的参数。-ngl 不是 auto、设了 -ts、写了任何 -
 
 > 🔑 **本章要点**：--fit 先缩上下文再动层，用户设过 -ngl、-ts 或任何覆盖规则时它直接放弃。它的主存账本不含 CPU_REPACK，纯 CPU 构建里 granite 少算一半以上；有卡时专家不 repack，影响小。
 
-# 第 10 章 · 纯 CPU 构建里这几个参数
+# 第 10 章：纯 CPU 构建里这几个参数
 
 ## 10.1 只是换了缓冲类型
 
 ![纯 CPU 构建里，-cmoe 和 -ot 只是换了缓冲类型](assets/11-gpu-offload-moe/fig-12.svg)
 
-本机没有卡，这组实验只说明 -cmoe、-ncmoe 和 -ot 在纯 CPU 构建里怎么落地。llama-bench -p 128 -n 32 -t 4，每个配置三次重复，整组跑两轮。加载日志里，被 -ncmoe 99 覆盖的 q4_K 专家改成 CPU_REPACK，照样重排；q6_K 的 ffn_down 专家没有重排格式，改成普通 CPU。没有覆盖时这些张量本来也在 CPU_REPACK 和 CPU 里，所以覆盖规则在这里几乎是空操作。
+本机没有卡，这组实验只说明 -cmoe、-ncmoe 和 -ot 在纯 CPU 构建里的实际行为。llama-bench -p 128 -n 32 -t 4，每个配置三次重复，整组跑两轮。加载日志里，被 -ncmoe 99 覆盖的 q4_K 专家改成 CPU_REPACK，照样重排；q6_K 的 ffn_down 专家没有重排格式，改成普通 CPU。没有覆盖时这些张量本来也在 CPU_REPACK 和 CPU 里，所以覆盖规则在这里几乎是空操作。
 
 decode 两轮平均：granite-1b 缺省 87.3 t/s，-ncmoe 12 是 88.3，-ncmoe 99 是 88.5，-ot exps=CPU 是 91.7；3b 是 50.6、51.9、53.3 和 37.7。差别都在两轮波动以内。3b 的 -ot 第一轮 46.3、第二轮 29.1，是噪声；1b 缺省的 pp128 两轮是 409 和 271，同样不可比。test_offload.py 用一条宽松的断言核对：-ncmoe 99 和缺省的 decode 差别在一成以内。
 
@@ -257,7 +257,7 @@ decode 两轮平均：granite-1b 缺省 87.3 t/s，-ncmoe 12 是 88.3，-ncmoe 9
 
 > 🔑 **本章要点**：纯 CPU 构建里 -cmoe、-ncmoe、-ot 只改缓冲类型，q4_K 专家照样 repack，decode 差别在噪声内。有卡时的速度要在有卡的机器上加 -ngl all 重测。
 
-# 第 11 章 · 怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按参数选
 
