@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei&quot;, &quot;Noto Sans CJK SC&quot;, &quot;Source Han Sans SC&quot;, Helvetica, Arial, sans-serif" viewBox="0 0 1200 568" width="1200" height="568">
+<rect x="0" y="0" width="1200" height="568" rx="16" fill="#FAFBFD" stroke="#DEE0E3" stroke-width="1" data-role="frame"/>
+<text x="40" y="58" font-size="28" fill="#1F2329" font-weight="bold" data-role="title">前缀缓存把 40 个 MCP 工具的首字延迟压回 267 毫秒</text>
+<text x="40" y="92" font-size="14" fill="#646A73" data-role="subtitle">紧凑型 JSON Schema 下冷启动预填与开启 --cache-prompt 后的首字延迟对比（2400 tok/s）</text>
+<text x="40" y="140" font-size="12" fill="#646A73">首字延迟 TTFT（ms）</text>
+<line x1="90.6" y1="452" x2="943.7" y2="452" stroke="#C9CDD4" stroke-width="1"/>
+<text x="80.6" y="456" font-size="12" fill="#646A73" text-anchor="end">0</text>
+<line x1="90.6" y1="377" x2="943.7" y2="377" stroke="#EFF0F1" stroke-width="1"/>
+<text x="80.6" y="381" font-size="12" fill="#646A73" text-anchor="end">1,000</text>
+<line x1="90.6" y1="302" x2="943.7" y2="302" stroke="#EFF0F1" stroke-width="1"/>
+<text x="80.6" y="306" font-size="12" fill="#646A73" text-anchor="end">2,000</text>
+<line x1="90.6" y1="227" x2="943.7" y2="227" stroke="#EFF0F1" stroke-width="1"/>
+<text x="80.6" y="231" font-size="12" fill="#646A73" text-anchor="end">3,000</text>
+<line x1="90.6" y1="152" x2="943.7" y2="152" stroke="#EFF0F1" stroke-width="1"/>
+<text x="80.6" y="156" font-size="12" fill="#646A73" text-anchor="end">4,000</text>
+<text x="90.6" y="474" font-size="12" fill="#646A73" text-anchor="middle">0</text>
+<text x="261.3" y="474" font-size="12" fill="#646A73" text-anchor="middle">1</text>
+<text x="431.9" y="474" font-size="12" fill="#646A73" text-anchor="middle">5</text>
+<text x="602.5" y="474" font-size="12" fill="#646A73" text-anchor="middle">12</text>
+<text x="773.1" y="474" font-size="12" fill="#646A73" text-anchor="middle">20</text>
+<text x="943.7" y="474" font-size="12" fill="#646A73" text-anchor="middle">40</text>
+<text x="517.2" y="498" font-size="12" fill="#646A73" text-anchor="middle">注册的 MCP 工具数量</text>
+<polyline points="90.6,433.2 261.3,423.5 431.9,402.7 602.5,366.5 773.1,325 943.7,221.4" fill="none" stroke="#F54A45" stroke-width="2.5"/>
+<circle cx="90.6" cy="433.2" r="4" fill="#FFFFFF" stroke="#F54A45" stroke-width="2" data-role="series-point"/>
+<text x="98.6" y="423.2" font-size="12" fill="#D83931" font-weight="bold">250ms</text>
+<circle cx="261.3" cy="423.5" r="4" fill="#FFFFFF" stroke="#F54A45" stroke-width="2" data-role="series-point"/>
+<text x="261.3" y="411.5" font-size="12" fill="#D83931" font-weight="bold" text-anchor="middle">380ms</text>
+<circle cx="431.9" cy="402.7" r="4" fill="#FFFFFF" stroke="#F54A45" stroke-width="2" data-role="series-point"/>
+<text x="431.9" y="424.7" font-size="12" fill="#D83931" font-weight="bold" text-anchor="middle">657ms</text>
+<circle cx="602.5" cy="366.5" r="4" fill="#FFFFFF" stroke="#F54A45" stroke-width="2" data-role="series-point"/>
+<text x="602.5" y="388.5" font-size="12" fill="#D83931" font-weight="bold" text-anchor="middle">1,140ms</text>
+<circle cx="773.1" cy="325" r="4" fill="#FFFFFF" stroke="#F54A45" stroke-width="2" data-role="series-point"/>
+<text x="781.1" y="345" font-size="12" fill="#D83931" font-weight="bold">1,693ms</text>
+<circle cx="943.7" cy="221.4" r="4" fill="#FFFFFF" stroke="#F54A45" stroke-width="2" data-role="series-point"/>
+<polyline points="90.6,433.1 261.3,433 431.9,432.9 602.5,432.7 773.1,432.5 943.7,432" fill="none" stroke="#34C724" stroke-width="2.5"/>
+<circle cx="90.6" cy="433.1" r="4" fill="#FFFFFF" stroke="#34C724" stroke-width="2" data-role="series-point"/>
+<circle cx="261.3" cy="433" r="4" fill="#FFFFFF" stroke="#34C724" stroke-width="2" data-role="series-point"/>
+<circle cx="431.9" cy="432.9" r="4" fill="#FFFFFF" stroke="#34C724" stroke-width="2" data-role="series-point"/>
+<circle cx="602.5" cy="432.7" r="4" fill="#FFFFFF" stroke="#34C724" stroke-width="2" data-role="series-point"/>
+<text x="602.5" y="420.7" font-size="12" fill="#2EA121" font-weight="bold" text-anchor="middle">257ms</text>
+<circle cx="773.1" cy="432.5" r="4" fill="#FFFFFF" stroke="#34C724" stroke-width="2" data-role="series-point"/>
+<text x="773.1" y="420.5" font-size="12" fill="#2EA121" font-weight="bold" text-anchor="middle">260ms</text>
+<circle cx="943.7" cy="432" r="4" fill="#FFFFFF" stroke="#34C724" stroke-width="2" data-role="series-point"/>
+<text x="955.7" y="222.4" font-size="13" fill="#D83931" font-weight="bold">冷预填 TTFT（无缓存）</text>
+<text x="955.7" y="238.4" font-size="12" fill="#D83931">3,075ms</text>
+<text x="955.7" y="433" font-size="13" fill="#2EA121" font-weight="bold">热前缀 TTFT（缓存命中）</text>
+<text x="955.7" y="449" font-size="12" fill="#2EA121">267ms</text>
+<text x="935.7" y="211.4" font-size="13" fill="#D83931" font-weight="bold" text-anchor="end">40 工具占 16k 窗口 41%</text>
+<text x="40" y="544" font-size="12" fill="#646A73" data-role="source">来源：24-embedding-rerank-mcp/sim_local_mcp.py --scenario mcp</text>
+</svg>

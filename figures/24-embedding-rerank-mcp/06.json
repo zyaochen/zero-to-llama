@@ -1,0 +1,18 @@
+{
+  "type": "bars",
+  "title": "前缀失配与 LRU 换入把端到端耗时放大一倍",
+  "subtitle": "检索 20 篇、精排 Top-5 加 3 轮 MCP 工具调用分阶段耗时（单位：秒，sim_local_mcp.py）",
+  "source": "来源：24-embedding-rerank-mcp/sim_local_mcp.py --scenario e2e",
+  "unit": " s",
+  "series": [
+    { "name": "检索与工具 IO", "tone": "good" },
+    { "name": "Prefill 与 LRU 换入", "tone": "risk" },
+    { "name": "LLM Decode 与 GBNF", "tone": "main" }
+  ],
+  "rows": [
+    { "label": "24G 三常驻 + 缓存开（9.37 s）", "values": [0.26, 2.01, 7.10] },
+    { "label": "24G Router LRU 2换（13.86 s）", "values": [0.26, 6.49, 7.10] },
+    { "label": "24G 三常驻 + 缓存失配（18.95 s）", "values": [0.26, 11.59, 7.10] },
+    { "label": "16G 统一内存 + 缓存开（24.75 s）", "values": [1.02, 7.42, 16.32] }
+  ]
+}

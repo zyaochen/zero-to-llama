@@ -1,0 +1,24 @@
+{
+  "type": "line",
+  "title": "前缀缓存把 40 个 MCP 工具的首字延迟压回 267 毫秒",
+  "subtitle": "紧凑型 JSON Schema 下冷启动预填与开启 --cache-prompt 后的首字延迟对比（2400 tok/s）",
+  "source": "来源：24-embedding-rerank-mcp/sim_local_mcp.py --scenario mcp",
+  "x": {
+    "title": "注册的 MCP 工具数量",
+    "labels": ["0", "1", "5", "12", "20", "40"]
+  },
+  "y": {
+    "title": "首字延迟 TTFT（ms）",
+    "min": 0,
+    "max": 3400,
+    "unit": "ms"
+  },
+  "series": [
+    { "name": "冷预填 TTFT（无缓存）", "values": [250, 380, 657, 1140, 1693, 3075], "tone": "risk", "labels": true },
+    { "name": "热前缀 TTFT（缓存命中）", "values": [252, 253, 255, 257, 260, 267], "tone": "good", "labels": true }
+  ],
+  "notes": [
+    { "series": 0, "index": 5, "text": "40 工具占 16k 窗口 41%" },
+    { "series": 1, "index": 5, "text": "仅增 14.8 ms GBNF 编译" }
+  ]
+}

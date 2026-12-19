@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei&quot;, &quot;Noto Sans CJK SC&quot;, &quot;Source Han Sans SC&quot;, Helvetica, Arial, sans-serif" viewBox="0 0 1300 539" width="1300" height="539">
+<rect x="0" y="0" width="1300" height="539" rx="16" fill="#FAFBFD" stroke="#DEE0E3" stroke-width="1" data-role="frame"/>
+<text x="40" y="58" font-size="28" fill="#1F2329" font-weight="bold" data-role="title">单机本地检索与工具助手依赖三类异构模型</text>
+<text x="40" y="92" font-size="14" fill="#646A73" data-role="subtitle">双塔向量召回、交叉编码精排与带工具约束的主生成共处一台主机</text>
+<text x="150" y="143" font-size="13" fill="#646A73" font-weight="bold" text-anchor="middle">1. 输入与本地语料</text>
+<text x="483.3" y="143" font-size="13" fill="#646A73" font-weight="bold" text-anchor="middle">2. 双阶段检索服务</text>
+<text x="816.7" y="143" font-size="13" fill="#646A73" font-weight="bold" text-anchor="middle">3. 主生成与语法约束</text>
+<text x="1150" y="143" font-size="13" fill="#646A73" font-weight="bold" text-anchor="middle">4. 本地工具执行</text>
+<polyline points="264,190.5 359.3,190.5" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="359.3,184.5 369.3,190.5 359.3,196.5" fill="#8F959E"/>
+<polyline points="264,289.5 359.3,289.5" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="359.3,283.5 369.3,289.5 359.3,295.5" fill="#8F959E"/>
+<polyline points="597.3,289.5 692.7,289.5" fill="none" stroke="#3370FF" stroke-width="3.5"/>
+<polygon points="692.7,283.5 702.7,289.5 692.7,295.5" fill="#3370FF"/>
+<polyline points="930.7,388.5 1026,388.5" fill="none" stroke="#34C724" stroke-width="2"/>
+<polygon points="1026,382.5 1036,388.5 1026,394.5" fill="#34C724"/>
+<polyline points="1110.4,425 1110.4,447 856.3,447 856.3,336" fill="none" stroke="#8F959E" stroke-width="2" stroke-dasharray="6 4"/>
+<polygon points="850.3,336 856.3,326 862.3,336" fill="#8F959E"/>
+<polyline points="483.3,227 483.3,243" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="477.3,243 483.3,253 489.3,243" fill="#8F959E"/>
+<polyline points="816.7,326 816.7,342" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="810.7,342 816.7,352 822.7,342" fill="#8F959E"/>
+<rect x="40" y="158" width="220" height="65" rx="8" fill="#FFFFFF" stroke="#DEE0E3" stroke-width="1.5" data-role="node"/>
+<text x="150" y="185.9" font-size="14" fill="#1F2329" font-weight="bold" text-anchor="middle">用户提问</text>
+<text x="150" y="205.7" font-size="12" fill="#646A73" text-anchor="middle">短文本 32 至 128 tok</text>
+<rect x="40" y="257" width="220" height="65" rx="8" fill="#FFFFFF" stroke="#DEE0E3" stroke-width="1.5" data-role="node"/>
+<text x="150" y="284.9" font-size="14" fill="#1F2329" font-weight="bold" text-anchor="middle">本地文档库</text>
+<text x="150" y="304.7" font-size="12" fill="#646A73" text-anchor="middle">离线切块 + HNSW Top-20</text>
+<rect x="373.3" y="158" width="220" height="65" rx="8" fill="#F0F4FF" stroke="#82A7FC" stroke-width="1.5" data-role="node"/>
+<text x="483.3" y="185.9" font-size="14" fill="#1F2329" font-weight="bold" text-anchor="middle">Embedding 进程</text>
+<text x="483.3" y="205.7" font-size="12" fill="#646A73" text-anchor="middle">--embedding 无持久 KV</text>
+<rect x="373.3" y="257" width="220" height="65" rx="8" fill="#FFF5EB" stroke="#FFBA6B" stroke-width="1.5" data-role="node"/>
+<text x="483.3" y="284.9" font-size="14" fill="#1F2329" font-weight="bold" text-anchor="middle">Reranker 进程</text>
+<text x="483.3" y="304.7" font-size="12" fill="#646A73" text-anchor="middle">--reranking 精排输出 Top-5</text>
+<rect x="706.7" y="257" width="220" height="65" rx="8" fill="#E1EAFF" stroke="#3370FF" stroke-width="2" data-role="node"/>
+<text x="816.7" y="284.9" font-size="14" fill="#245BDB" font-weight="bold" text-anchor="middle">主 Chat LLM</text>
+<text x="816.7" y="304.7" font-size="12" fill="#646A73" text-anchor="middle">--jinja + 持久 KV 槽</text>
+<rect x="706.7" y="356" width="220" height="65" rx="8" fill="#F0FBEF" stroke="#8EE085" stroke-width="1.5" data-role="node"/>
+<text x="816.7" y="383.9" font-size="14" fill="#1F2329" font-weight="bold" text-anchor="middle">惰性 GBNF 采样</text>
+<text x="816.7" y="403.7" font-size="12" fill="#646A73" text-anchor="middle">工具标记触发 JSON 掩码</text>
+<rect x="1040" y="356" width="220" height="65" rx="8" fill="#F0FBEF" stroke="#8EE085" stroke-width="1.5" data-role="node"/>
+<text x="1150" y="383.9" font-size="14" fill="#1F2329" font-weight="bold" text-anchor="middle">MCP Server</text>
+<text x="1150" y="403.7" font-size="12" fill="#646A73" text-anchor="middle">stdio 或 HTTP 本地执行</text>
+<text x="983.3" y="438" font-size="12" fill="#646A73" text-anchor="middle">工具结果回填（命中前缀缓存）</text>
+<text x="40" y="515" font-size="12" fill="#646A73" data-role="source">来源：本文整理（llama.cpp master 5303dd9）</text>
+</svg>

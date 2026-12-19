@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei&quot;, &quot;Noto Sans CJK SC&quot;, &quot;Source Han Sans SC&quot;, Helvetica, Arial, sans-serif" viewBox="0 0 1200 644" width="1200" height="644">
+<rect x="0" y="0" width="1200" height="644" rx="16" fill="#FAFBFD" stroke="#DEE0E3" stroke-width="1" data-role="frame"/>
+<text x="40" y="58" font-size="28" fill="#1F2329" font-weight="bold" data-role="title">三模型共存时检索仅占约 1.5 GiB，主模型与 KV 决定上限</text>
+<text x="40" y="92" font-size="14" fill="#646A73" data-role="subtitle">16 / 24 / 32 GB 单机三模型内存分账（单位：GiB，取自 sim_local_mcp.py --scenario mem）</text>
+<rect x="260.3" y="130" width="12" height="12" rx="3" fill="#FF8800"/>
+<text x="278.3" y="141" font-size="13" fill="#646A73">检索双模型与运行时</text>
+<rect x="432.3" y="130" width="12" height="12" rx="3" fill="#3370FF"/>
+<text x="450.3" y="141" font-size="13" fill="#646A73">主模型固定项</text>
+<rect x="563" y="130" width="12" height="12" rx="3" fill="#34C724"/>
+<text x="581" y="141" font-size="13" fill="#646A73">可用 KV 余量</text>
+<text x="246.3" y="198.9" font-size="14" fill="#1F2329" text-anchor="end">16G 统一内存 + 8B-Q4 (6槽)</text>
+<rect x="260.3" y="160" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="160" width="84.5" height="20" rx="4" fill="#FF8800" data-role="bar"/>
+<text x="352.7" y="174.5" font-size="13" fill="#646A73">1.97 GiB</text>
+<rect x="260.3" y="184" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="184" width="209.2" height="20" rx="4" fill="#3370FF" data-role="bar"/>
+<text x="477.5" y="198.5" font-size="13" fill="#646A73">4.88 GiB</text>
+<rect x="260.3" y="208" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="208" width="327.5" height="20" rx="4" fill="#34C724" data-role="bar"/>
+<text x="595.8" y="222.5" font-size="13" fill="#646A73">7.64 GiB</text>
+<text x="246.3" y="286.9" font-size="14" fill="#1F2329" text-anchor="end">24G 单卡 + 14B-Q4 (4槽32k)</text>
+<rect x="260.3" y="248" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="248" width="111.9" height="20" rx="4" fill="#FF8800" data-role="bar"/>
+<text x="380.2" y="262.5" font-size="13" fill="#646A73">2.61 GiB</text>
+<rect x="260.3" y="272" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="272" width="370" height="20" rx="4" fill="#3370FF" data-role="bar"/>
+<text x="638.3" y="286.5" font-size="13" fill="#646A73">8.63 GiB</text>
+<rect x="260.3" y="296" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="296" width="482.3" height="20" rx="4" fill="#34C724" data-role="bar"/>
+<text x="750.6" y="310.5" font-size="13" fill="#646A73">11.25 GiB</text>
+<text x="246.3" y="374.9" font-size="14" fill="#1F2329" text-anchor="end">24G 单卡 + 32B-Q4 (0槽越线)</text>
+<rect x="260.3" y="336" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="336" width="111.9" height="20" rx="4" fill="#FF8800" data-role="bar"/>
+<text x="380.2" y="350.5" font-size="13" fill="#646A73">2.61 GiB</text>
+<rect x="260.3" y="360" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="360" width="802.1" height="20" rx="4" fill="#3370FF" data-role="bar"/>
+<text x="1070.4" y="374.5" font-size="13" fill="#646A73">18.71 GiB</text>
+<rect x="260.3" y="384" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="384" width="50.2" height="20" rx="4" fill="#34C724" data-role="bar"/>
+<text x="318.4" y="398.5" font-size="13" fill="#646A73">1.17 GiB</text>
+<text x="246.3" y="462.9" font-size="14" fill="#1F2329" text-anchor="end">32G 单卡 + 32B-Q4 (3槽16k)</text>
+<rect x="260.3" y="424" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="424" width="153.1" height="20" rx="4" fill="#FF8800" data-role="bar"/>
+<text x="421.3" y="438.5" font-size="13" fill="#646A73">3.57 GiB</text>
+<rect x="260.3" y="448" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="448" width="802.1" height="20" rx="4" fill="#3370FF" data-role="bar"/>
+<text x="1070.4" y="462.5" font-size="13" fill="#646A73">18.71 GiB</text>
+<rect x="260.3" y="472" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="472" width="352" height="20" rx="4" fill="#34C724" data-role="bar"/>
+<text x="620.3" y="486.5" font-size="13" fill="#646A73">8.21 GiB</text>
+<text x="246.3" y="550.9" font-size="14" fill="#1F2329" text-anchor="end">32G 单卡 + 14B-Q6 (6槽32k)</text>
+<rect x="260.3" y="512" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="512" width="111.9" height="20" rx="4" fill="#FF8800" data-role="bar"/>
+<text x="380.2" y="526.5" font-size="13" fill="#646A73">2.61 GiB</text>
+<rect x="260.3" y="536" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="536" width="493.4" height="20" rx="4" fill="#3370FF" data-role="bar"/>
+<text x="761.7" y="550.5" font-size="13" fill="#646A73">11.51 GiB</text>
+<rect x="260.3" y="560" width="899.7" height="20" rx="4" fill="#F2F3F5" data-role="track"/>
+<rect x="260.3" y="560" width="701.8" height="20" rx="4" fill="#34C724" data-role="bar"/>
+<text x="970.1" y="574.5" font-size="13" fill="#646A73">16.37 GiB</text>
+<text x="40" y="620" font-size="12" fill="#646A73" data-role="source">来源：24-embedding-rerank-mcp/sim_local_mcp.py 离线推算</text>
+</svg>

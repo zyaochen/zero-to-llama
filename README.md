@@ -66,6 +66,7 @@
 | `21-deepseek-v41/` | LCPP-21 实战：DeepSeek-V4.1-Flash 装进一台机器 | plan.py 逐张量核对 ISTA GSQ-RCO 三档量化的字节，推算 Engram 懒加载、压缩 KV、路由专家上卡层数和 decode 区间（拟合社区实测扫描），96 GB 和 24 GB 两套启动命令，12 个回归用例 |
 | `22-qwen38-27b/` | LCPP-22 实战：一张卡跑 Qwen3.8-27B | plan.py 推算 16 层 softmax KV 加 48 层 Gated DeltaNet 的显存账、24 GB 单卡的量化档位与上下文上限、MTP 投机解码和 mmproj（全部是推算，没有上 GPU），两套启动命令，8 个回归用例 |
 | `23-qwen4-35b-a3b/` | LCPP-23 实战：一张卡跑 Qwen4-35B-A3B | plan.py 复用扩展后的 `common/hybrid_ledger.py`，算 `--lazy-mode auto` 磁盘 PLE 分片、QSA 主 KV + `raw|pooled` Indexer（F16 25 KiB/tok、Q8_0 13.28 KiB/tok、Q4_0 7.03 KiB/tok）、GDN 状态与 24/32/48/96 GB 单卡落点；run_32g.sh、run_24g.sh，10 个回归用例 |
+| `24-embedding-rerank-mcp/` | LCPP-24 专题：Embedding、Rerank 与本地 MCP | sim_local_mcp.py 推算 16/24/32 GB 单机三模型共存账本、`--embedding`/`--reranking` 的 `-ub` 批吞吐与插队延迟、多工具 MCP JSON Schema Token 与 GBNF 代价、端到端 RAG 与 3 轮工具调用瓶颈转移；test_local_mcp.py 18 个回归用例 |
 
 ## 安装依赖
 

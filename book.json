@@ -6,7 +6,7 @@
   "description": "按章拆 llama.cpp：GGUF / GGML 结构、内存与带宽预测器、量化对照、CPU 调优与投机解码",
   "prefix": "LCPP",
   "index_stage": "索引",
-  "stages": ["上手", "内部", "实战"],
+  "stages": ["上手", "内部", "实战", "专题"],
   "min_cjk": 6500,
   "banned_phrases": [],
   "require_colab": true

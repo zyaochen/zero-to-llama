@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei&quot;, &quot;Noto Sans CJK SC&quot;, &quot;Source Han Sans SC&quot;, Helvetica, Arial, sans-serif" viewBox="0 0 1200 763" width="1200" height="763">
+<rect x="0" y="0" width="1200" height="763" rx="16" fill="#FAFBFD" stroke="#DEE0E3" stroke-width="1" data-role="frame"/>
+<text x="40" y="58" font-size="28" fill="#1F2329" font-weight="bold" data-role="title">Jinja 模板与惰性 GBNF 串起本地 MCP 工具调用</text>
+<text x="40" y="92" font-size="14" fill="#646A73" data-role="subtitle">本地 MCP Client 协调 MCP Server 与 llama-server 完成发现、约束生成与结果回填</text>
+<line x1="180" y1="186" x2="180" y2="699" stroke="#C9CDD4" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="80" y="128" width="200" height="58" rx="8" fill="#F0F4FF" stroke="#82A7FC" stroke-width="1.5" data-role="actor"/>
+<text x="180" y="153" font-size="14" fill="#245BDB" font-weight="bold" text-anchor="middle">MCP Client</text>
+<text x="180" y="172" font-size="12" fill="#646A73" text-anchor="middle">本地宿主编排</text>
+<line x1="460" y1="186" x2="460" y2="699" stroke="#C9CDD4" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="360" y="128" width="200" height="58" rx="8" fill="#FFF5EB" stroke="#FFBA6B" stroke-width="1.5" data-role="actor"/>
+<text x="460" y="153" font-size="14" fill="#D46B08" font-weight="bold" text-anchor="middle">MCP Server</text>
+<text x="460" y="172" font-size="12" fill="#646A73" text-anchor="middle">stdio / HTTP</text>
+<line x1="740" y1="186" x2="740" y2="699" stroke="#C9CDD4" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="640" y="128" width="200" height="58" rx="8" fill="#F0F4FF" stroke="#82A7FC" stroke-width="1.5" data-role="actor"/>
+<text x="740" y="153" font-size="14" fill="#245BDB" font-weight="bold" text-anchor="middle">llama-server</text>
+<text x="740" y="172" font-size="12" fill="#646A73" text-anchor="middle">--jinja + 缓存</text>
+<line x1="1020" y1="186" x2="1020" y2="699" stroke="#C9CDD4" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="920" y="128" width="200" height="58" rx="8" fill="#F0FBEF" stroke="#8EE085" stroke-width="1.5" data-role="actor"/>
+<text x="1020" y="153" font-size="14" fill="#2EA121" font-weight="bold" text-anchor="middle">GBNF 采样器</text>
+<text x="1020" y="172" font-size="12" fill="#646A73" text-anchor="middle">惰性语法约束</text>
+<rect x="40" y="204" width="187.4" height="24" rx="12" fill="#F5F6F7" stroke="#DEE0E3" stroke-width="1" data-role="pill"/>
+<text x="133.7" y="220.2" font-size="12" fill="#646A73" text-anchor="middle" data-role="pill">阶段一：发现工具与首轮规划</text>
+<line x1="235.4" y1="216" x2="1160" y2="216" stroke="#EFF0F1" stroke-width="1"/>
+<text x="190" y="254.6" font-size="13" fill="#1F2329">tools/list 拉取工具 JSON Schema</text>
+<polyline points="180,263 448,263" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="448,257 458,263 448,269" fill="#8F959E"/>
+<text x="450" y="295.6" font-size="13" fill="#1F2329" text-anchor="end">返回工具名、描述与入参 Schema</text>
+<polyline points="460,304 192,304" fill="none" stroke="#8F959E" stroke-width="2" stroke-dasharray="6 4"/>
+<polygon points="192,298 182,304 192,310" fill="#8F959E"/>
+<text x="190" y="336.6" font-size="13" fill="#1F2329">POST /v1/chat/completions（附</text>
+<text x="190" y="356.6" font-size="13" fill="#1F2329">tools 与 Top-5 语料）</text>
+<polyline points="180,365 728,365" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="728,359 738,365 728,371" fill="#8F959E"/>
+<text x="750" y="397.6" font-size="13" fill="#1F2329">Jinja 渲染提示词，触发标记出现后启用</text>
+<text x="750" y="417.6" font-size="13" fill="#1F2329">GBNF</text>
+<polyline points="740,426 1008,426" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="1008,420 1018,426 1008,432" fill="#8F959E"/>
+<text x="1010" y="458.6" font-size="13" fill="#1F2329" text-anchor="end">返回零幻觉结构化 tool_calls JSON</text>
+<polyline points="1020,467 192,467" fill="none" stroke="#8F959E" stroke-width="2" stroke-dasharray="6 4"/>
+<polygon points="192,461 182,467 192,473" fill="#8F959E"/>
+<rect x="40" y="483" width="187.4" height="24" rx="12" fill="#F5F6F7" stroke="#DEE0E3" stroke-width="1" data-role="pill"/>
+<text x="133.7" y="499.2" font-size="12" fill="#646A73" text-anchor="middle" data-role="pill">阶段二：本地执行与缓存复用</text>
+<line x1="235.4" y1="495" x2="1160" y2="495" stroke="#EFF0F1" stroke-width="1"/>
+<text x="190" y="533.5" font-size="13" fill="#1F2329">tools/call 执行本地文件或代码查询</text>
+<polyline points="180,542 448,542" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="448,536 458,542 448,548" fill="#8F959E"/>
+<text x="450" y="574.5" font-size="13" fill="#1F2329" text-anchor="end">返回工具执行结果（约 450 tok）</text>
+<polyline points="460,583 192,583" fill="none" stroke="#8F959E" stroke-width="2" stroke-dasharray="6 4"/>
+<polygon points="192,577 182,583 192,589" fill="#8F959E"/>
+<text x="190" y="615.5" font-size="13" fill="#1F2329">追加 tool 消息续发，命中静态前缀 KV</text>
+<text x="190" y="635.5" font-size="13" fill="#1F2329">缓存</text>
+<polyline points="180,644 728,644" fill="none" stroke="#8F959E" stroke-width="2"/>
+<polygon points="728,638 738,644 728,650" fill="#8F959E"/>
+<text x="730" y="676.5" font-size="13" fill="#1F2329" text-anchor="end">增量预填后流式输出最终依据回答</text>
+<polyline points="740,685 192,685" fill="none" stroke="#8F959E" stroke-width="2" stroke-dasharray="6 4"/>
+<polygon points="192,679 182,685 192,691" fill="#8F959E"/>
+<text x="40" y="739" font-size="12" fill="#646A73" data-role="source">来源：MCP 规范与 llama.cpp common/chat.cpp、common/json-schema-to-grammar.cpp</text>
+</svg>

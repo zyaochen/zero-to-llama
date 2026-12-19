@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans GB&quot;, &quot;Microsoft YaHei&quot;, &quot;Noto Sans CJK SC&quot;, &quot;Source Han Sans SC&quot;, Helvetica, Arial, sans-serif" viewBox="0 0 1200 488" width="1200" height="488">
+<rect x="0" y="0" width="1200" height="488" rx="16" fill="#FAFBFD" stroke="#DEE0E3" stroke-width="1" data-role="frame"/>
+<text x="40" y="58" font-size="28" fill="#1F2329" font-weight="bold" data-role="title">检索前向无持久 KV 缓存，批上限由 ubatch 决定</text>
+<text x="40" y="92" font-size="14" fill="#646A73" data-role="subtitle">llama.cpp 中自回归对话、--embedding 与 --reranking 的核心内部差异对照</text>
+<rect x="40" y="128" width="1120" height="296" rx="12" fill="#FFFFFF" stroke="#DEE0E3" stroke-width="1" data-role="table"/>
+<rect x="41" y="129" width="1118" height="43" rx="11" fill="#F5F6F7"/>
+<rect x="41" y="160" width="1118" height="12" fill="#F5F6F7"/>
+<rect x="575.3" y="129" width="294.4" height="294" fill="#F0F4FF"/>
+<rect x="575.3" y="129" width="294.4" height="43" fill="#E1EAFF"/>
+<line x1="40" y1="172" x2="1160" y2="172" stroke="#DEE0E3" stroke-width="1"/>
+<line x1="41" y1="214" x2="1159" y2="214" stroke="#EFF0F1" stroke-width="1"/>
+<line x1="41" y1="256" x2="1159" y2="256" stroke="#EFF0F1" stroke-width="1"/>
+<line x1="41" y1="298" x2="1159" y2="298" stroke="#EFF0F1" stroke-width="1"/>
+<line x1="41" y1="340" x2="1159" y2="340" stroke="#EFF0F1" stroke-width="1"/>
+<line x1="41" y1="382" x2="1159" y2="382" stroke="#EFF0F1" stroke-width="1"/>
+<line x1="575.3" y1="129" x2="575.3" y2="423" stroke="#82A7FC" stroke-width="1"/>
+<line x1="869.7" y1="129" x2="869.7" y2="423" stroke="#82A7FC" stroke-width="1"/>
+<rect x="40" y="128" width="1120" height="296" rx="12" fill="none" stroke="#DEE0E3" stroke-width="1"/>
+<text x="58" y="155" font-size="14" fill="#1F2329" font-weight="bold">内部机制维度</text>
+<text x="289.7" y="155" font-size="14" fill="#1F2329" font-weight="bold">自回归对话（默认）</text>
+<text x="593.3" y="155" font-size="14" fill="#245BDB" font-weight="bold">--embedding 向量</text>
+<text x="887.7" y="155" font-size="14" fill="#1F2329" font-weight="bold">--reranking 精排</text>
+<text x="58" y="197.9" font-size="14" fill="#1F2329">持久 KV 缓存</text>
+<text x="289.7" y="197.9" font-size="14" fill="#1F2329">按 -c × -np 常驻分配</text>
+<text x="593.3" y="197.9" font-size="14" fill="#2EA121" font-weight="bold">双向编码器为 0</text>
+<text x="887.7" y="197.9" font-size="14" fill="#2EA121" font-weight="bold">双向编码器为 0</text>
+<text x="58" y="239.9" font-size="14" fill="#1F2329">注意力掩码</text>
+<text x="289.7" y="239.9" font-size="14" fill="#1F2329">严格因果下三角掩码</text>
+<text x="593.3" y="239.9" font-size="14" fill="#245BDB" font-weight="bold">双向全可见（或因果末位）</text>
+<text x="887.7" y="239.9" font-size="14" fill="#1F2329">双向交叉编码全可见</text>
+<text x="58" y="281.9" font-size="14" fill="#1F2329">汇总头 --pooling</text>
+<text x="289.7" y="281.9" font-size="14" fill="#1F2329">none（逐 token logits）</text>
+<text x="593.3" y="281.9" font-size="14" fill="#245BDB" font-weight="bold">cls / mean / last</text>
+<text x="887.7" y="281.9" font-size="14" fill="#1F2329">rank（标量相关度分）</text>
+<text x="58" y="323.9" font-size="14" fill="#1F2329">-ub 与 -b 含义</text>
+<text x="289.7" y="323.9" font-size="14" fill="#1F2329">预填分块与解码微批</text>
+<text x="593.3" y="323.9" font-size="14" fill="#245BDB" font-weight="bold">单次前向批吞吐上限</text>
+<text x="887.7" y="323.9" font-size="14" fill="#1F2329">单次最大文档对长度与批</text>
+<text x="58" y="365.9" font-size="14" fill="#1F2329">-np 槽位作用</text>
+<text x="289.7" y="365.9" font-size="14" fill="#1F2329">并发共享或独享 KV 槽</text>
+<text x="593.3" y="365.9" font-size="14" fill="#245BDB" font-weight="bold">仅并发排队封装，不增 KV</text>
+<text x="887.7" y="365.9" font-size="14" fill="#1F2329">仅并发排队封装，不增 KV</text>
+<text x="58" y="407.9" font-size="14" fill="#1F2329">典型误配风险</text>
+<text x="289.7" y="407.9" font-size="14" fill="#1F2329">忘开 -fa 导致 KV 无法量化</text>
+<text x="593.3" y="407.9" font-size="14" fill="#245BDB" font-weight="bold">选错 pooling 余弦失真</text>
+<text x="887.7" y="407.9" font-size="14" fill="#D83931" font-weight="bold">-ub 小于文档长触发截断</text>
+<text x="40" y="464" font-size="12" fill="#646A73" data-role="source">来源：llama.cpp 源码 src/llama-context.cpp 与 tools/server/（5303dd9）</text>
+</svg>

@@ -1,0 +1,27 @@
+{
+  "type": "sequence",
+  "title": "Jinja 模板与惰性 GBNF 串起本地 MCP 工具调用",
+  "subtitle": "本地 MCP Client 协调 MCP Server 与 llama-server 完成发现、约束生成与结果回填",
+  "source": "来源：MCP 规范与 llama.cpp common/chat.cpp、common/json-schema-to-grammar.cpp",
+  "actors": [
+    { "name": "MCP Client", "sub": "本地宿主编排", "tone": "main" },
+    { "name": "MCP Server", "sub": "stdio / HTTP", "tone": "contrast" },
+    { "name": "llama-server", "sub": "--jinja + 缓存", "tone": "main" },
+    { "name": "GBNF 采样器", "sub": "惰性语法约束", "tone": "good" }
+  ],
+  "sections": [
+    { "at": 0, "label": "阶段一：发现工具与首轮规划" },
+    { "at": 5, "label": "阶段二：本地执行与缓存复用" }
+  ],
+  "messages": [
+    { "from": "MCP Client", "to": "MCP Server", "text": "tools/list 拉取工具 JSON Schema" },
+    { "from": "MCP Server", "to": "MCP Client", "text": "返回工具名、描述与入参 Schema", "reply": true },
+    { "from": "MCP Client", "to": "llama-server", "text": "POST /v1/chat/completions（附 tools 与 Top-5 语料）" },
+    { "from": "llama-server", "to": "GBNF 采样器", "text": "Jinja 渲染提示词，触发标记出现后启用 GBNF" },
+    { "from": "GBNF 采样器", "to": "MCP Client", "text": "返回零幻觉结构化 tool_calls JSON", "reply": true },
+    { "from": "MCP Client", "to": "MCP Server", "text": "tools/call 执行本地文件或代码查询" },
+    { "from": "MCP Server", "to": "MCP Client", "text": "返回工具执行结果（约 450 tok）", "reply": true },
+    { "from": "MCP Client", "to": "llama-server", "text": "追加 tool 消息续发，命中静态前缀 KV 缓存" },
+    { "from": "llama-server", "to": "MCP Client", "text": "增量预填后流式输出最终依据回答", "reply": true }
+  ]
+}
