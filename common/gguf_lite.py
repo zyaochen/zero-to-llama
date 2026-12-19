@@ -88,7 +88,7 @@ class _R:
 
 
 class Tensor:
-    __slots__ = ('name', 'shape', 'type_id', 'offset')
+    __slots__ = ('name', 'offset', 'shape', 'type_id')
 
     def __init__(self, name, shape, type_id, offset):
         self.name, self.shape, self.type_id, self.offset = name, shape, type_id, offset

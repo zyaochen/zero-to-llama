@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """hybrid_ledger.py：Qwen3.5 混合架构（Gated DeltaNet 线性注意力 + 少量 full attention）的统一显存账本。
 
 一个模块同时服务稠密 Qwen3.8-27B（llama.cpp 架构名 qwen35）和 MoE Qwen3.5-35B-A3B（qwen35moe）。
@@ -53,25 +52,25 @@ def load_manifest(path=MANIFEST_PATH):
 def pad_ctx(ctx, align=CTX_ALIGN):
     """n_ctx 向上取整到 256，照 llama-context.cpp 的 GGML_PAD(n_ctx, 256)。"""
     if not isinstance(ctx, int) or isinstance(ctx, bool):
-        raise TypeError('ctx 必须是整数 token 数，收到 %r' % type(ctx).__name__)
+        raise TypeError(f'ctx 必须是整数 token 数，收到 {type(ctx).__name__!r}')
     if ctx < 0:
-        raise ValueError('ctx 不能为负，收到 %d' % ctx)
+        raise ValueError(f'ctx 不能为负，收到 {ctx:d}')
     return ((ctx + align - 1) // align) * align
 
 
 def _check_pos_int(value, name, minimum=1):
     if not isinstance(value, int) or isinstance(value, bool):
-        raise TypeError('%s 必须是整数，收到 %r' % (name, type(value).__name__))
+        raise TypeError(f'{name} 必须是整数，收到 {type(value).__name__!r}')
     if value < minimum:
-        raise ValueError('%s 必须 >= %d，收到 %d' % (name, minimum, value))
+        raise ValueError(f'{name} 必须 >= {minimum:d}，收到 {value:d}')
     return value
 
 
 def _check_nonneg_int(value, name):
     if not isinstance(value, int) or isinstance(value, bool):
-        raise TypeError('%s 必须是整数，收到 %r' % (name, type(value).__name__))
+        raise TypeError(f'{name} 必须是整数，收到 {type(value).__name__!r}')
     if value < 0:
-        raise ValueError('%s 不能为负，收到 %d' % (name, value))
+        raise ValueError(f'{name} 不能为负，收到 {value:d}')
     return value
 
 
@@ -88,7 +87,7 @@ def split_ctx(ctx, n_seq, unified=True, align=CTX_ALIGN):
         return total, total
     per = pad_ctx(total // n_seq, align)
     if per == 0:
-        raise ValueError('非 unified 下每槽上下文为 0：n_ctx=%d，n_seq=%d' % (ctx, n_seq))
+        raise ValueError(f'非 unified 下每槽上下文为 0：n_ctx={ctx:d}，n_seq={n_seq:d}')
     return per * n_seq, per
 
 
@@ -97,14 +96,14 @@ def geometry(manifest, model_key):
     m = manifest['models'][model_key]
     g = m['geometry']
     fa, dn = g['full_attention'], g['deltanet']
-    out = dict(
-        name=m['official_id'], key=model_key, ffn=m['ffn'],
-        n_layer=g['n_layer'], kv_layers=g['kv_layers'], rec_layers=g['rec_layers'],
-        n_kv=fa['n_kv_heads'], head_dim=fa['head_dim'],
-        n_ctx_train=m['context_native'],
-        d_state=dn['d_state'], k_heads=dn['k_heads'], v_heads=dn['v_heads'],
-        v_head_dim=dn['v_head_dim'], d_conv=dn['d_conv'],
-    )
+    out = {
+        'name': m['official_id'], 'key': model_key, 'ffn': m['ffn'],
+        'n_layer': g['n_layer'], 'kv_layers': g['kv_layers'], 'rec_layers': g['rec_layers'],
+        'n_kv': fa['n_kv_heads'], 'head_dim': fa['head_dim'],
+        'n_ctx_train': m['context_native'],
+        'd_state': dn['d_state'], 'k_heads': dn['k_heads'], 'v_heads': dn['v_heads'],
+        'v_head_dim': dn['v_head_dim'], 'd_conv': dn['d_conv'],
+    }
     out['moe'] = m['moe']
     if 'qsa_indexer' in g:
         out['qsa_indexer'] = g['qsa_indexer']
@@ -121,7 +120,7 @@ def d_inner(g):
 def kv_per_token(g, kv='f16'):
     """所有 full-attention 层每 token 的 KV 字节（K、V 各一份）。"""
     if kv not in KV_BYTES:
-        raise KeyError('不支持的 KV 类型 %s，可选 %s' % (kv, sorted(KV_BYTES)))
+        raise KeyError(f'不支持的 KV 类型 {kv}，可选 {sorted(KV_BYTES)}')
     return 2 * g['kv_layers'] * g['n_kv'] * g['head_dim'] * KV_BYTES[kv]
 
 
@@ -134,7 +133,7 @@ def indexer_per_token(g, kv='f16'):
     if not idx:
         return 0
     if kv not in KV_BYTES:
-        raise KeyError('不支持的 KV 类型 %s，可选 %s' % (kv, sorted(KV_BYTES)))
+        raise KeyError(f'不支持的 KV 类型 {kv}，可选 {sorted(KV_BYTES)}')
     return g['kv_layers'] * idx['n_kv_heads'] * idx['head_dim'] * idx['kpool_row'] * KV_BYTES[kv]
 
 
@@ -180,7 +179,7 @@ def kv_bytes(g, ctx, kv='f16', n_seq=1, unified=True):
     传入的 ctx 语义统一为“整池总上下文”，不再让调用方自己除以槽数。
     """
     _check_pos_int(n_seq, 'n_seq')
-    total, per = split_ctx(ctx, n_seq, unified)
+    _total, per = split_ctx(ctx, n_seq, unified)
     per_tok = kv_per_token(g, kv)
     if unified:
         return per_tok * per
@@ -215,20 +214,19 @@ def stack(manifest, model_key, publisher, quant, ctx, kv='q8_0', n_seq=1, mtp=0,
     _check_nonneg_int(mtp, 'mtp')
     for nm, val in (('cuda_ctx', cuda_ctx), ('compute', compute)):
         if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val) or val < 0:
-            raise ValueError('%s 必须是非负有限数，收到 %r' % (nm, val))
+            raise ValueError(f'{nm} 必须是非负有限数，收到 {val!r}')
     _check_nonneg_int(mtp_sidecar_bytes, 'mtp_sidecar_bytes')
     g = geometry(manifest, model_key)
     total_ctx, per_ctx = split_ctx(ctx, n_seq, unified)
-    rows = [('权重 %s（%s）' % (quant, publisher), weight_bytes(manifest, model_key, publisher, quant)),
-            ('full-attn KV %s，%d 层 x 总 %d / 每槽 %d（%d 槽 %s）' % (
-                kv, g['kv_layers'], total_ctx, per_ctx, n_seq,
-                'kv_unified 共池' if unified else '各槽独立'),
+    pool_label = 'kv_unified 共池' if unified else '各槽独立'
+    rows = [(f'权重 {quant}（{publisher}）', weight_bytes(manifest, model_key, publisher, quant)),
+            (f'full-attn KV {kv}，{g["kv_layers"]:d} 层 x 总 {total_ctx:d} / 每槽 {per_ctx:d}（{n_seq:d} 槽 {pool_label}）',
              kv_bytes(g, ctx, kv, n_seq, unified))]
     if g.get('qsa_indexer'):
         idx_b = indexer_per_token(g, kv) * (per_ctx if unified else per_ctx * n_seq)
-        rows.append(('QSA Indexer 缓存 %s（raw|pooled，%d 层）' % (kv, g['kv_layers']), idx_b))
+        rows.append((f'QSA Indexer 缓存 {kv}（raw|pooled，{g["kv_layers"]:d} 层）', idx_b))
     if g['rec_layers']:
-        rows.append(('DeltaNet 循环状态 x %d 槽 x %d' % (n_seq, 1 + mtp),
+        rows.append((f'DeltaNet 循环状态 x {n_seq:d} 槽 x {1 + mtp:d}',
                      rec_total(g, n_seq, mtp)))
     rows.append(('compute buffer（假设）', compute * GiB))
     rows.append(('CUDA 上下文（假设）', cuda_ctx * GiB))
@@ -245,8 +243,7 @@ def stack(manifest, model_key, publisher, quant, ctx, kv='q8_0', n_seq=1, mtp=0,
         'mtp_sidecar_included': bool(mtp_sidecar_bytes),
         'mtp_draft_kv_included': False,
         'ple_lazy_disk_bytes': ple_disk,
-        'assumption_items': ('compute buffer=%.2f GiB, CUDA ctx=%.2f GiB（均为假设，待上机核对）'
-                             % (compute, cuda_ctx)),
+        'assumption_items': f'compute buffer={compute:.2f} GiB, CUDA ctx={cuda_ctx:.2f} GiB（均为假设，待上机核对）',
     }
     return rows, sum(b for _, b in rows), notes
 
@@ -336,37 +333,35 @@ def main():
 
     man = load_manifest(args.manifest)
     if args.model not in man['models']:
-        raise SystemExit('未知模型 %s，可选 %s' % (args.model, sorted(man['models'])))
+        raise SystemExit(f'未知模型 {args.model}，可选 {sorted(man["models"])}')
     g = geometry(man, args.model)
     unified = not args.no_unified
-    pub = args.publisher or sorted(man['models'][args.model]['gguf'])[0]
-    print('%s（%s，ffn=%s）来源 %s' % (g['name'], g['key'], g['ffn'], pub))
-    print('  full-attn %d 层 / DeltaNet %d 层，KV 头 %d，head_dim %d' % (
-        g['kv_layers'], g['rec_layers'], g['n_kv'], g['head_dim']))
-    print('  KV 每 token：f16 %.0f B（%.1f KiB），q8_0 %.0f B，q4_0 %.0f B' % (
-        kv_per_token(g, 'f16'), kv_per_token(g, 'f16') / KiB,
-        kv_per_token(g, 'q8_0'), kv_per_token(g, 'q4_0')))
-    print('  DeltaNet 循环状态每序列 %.3f MiB；%d 槽 mtp=%d 合计 %.3f MiB' % (
-        rec_per_seq(g) / MiB, args.np, args.mtp, rec_total(g, args.np, args.mtp) / MiB))
+    pub = args.publisher or min(man['models'][args.model]['gguf'])
+    print(f'{g["name"]}（{g["key"]}，ffn={g["ffn"]}）来源 {pub}')
+    print(f'  full-attn {g["kv_layers"]:d} 层 / DeltaNet {g["rec_layers"]:d} 层，'
+          f'KV 头 {g["n_kv"]:d}，head_dim {g["head_dim"]:d}')
+    print(f'  KV 每 token：f16 {kv_per_token(g, "f16"):.0f} B（{kv_per_token(g, "f16") / KiB:.1f} KiB），'
+          f'q8_0 {kv_per_token(g, "q8_0"):.0f} B，q4_0 {kv_per_token(g, "q4_0"):.0f} B')
+    print(f'  DeltaNet 循环状态每序列 {rec_per_seq(g) / MiB:.3f} MiB；'
+          f'{args.np:d} 槽 mtp={args.mtp:d} 合计 {rec_total(g, args.np, args.mtp) / MiB:.3f} MiB')
     rows, total, notes = stack(man, args.model, pub, args.quant, args.ctx, args.kv,
                                args.np, args.mtp, args.mmproj,
                                args.cuda_ctx, args.compute, unified)
     for name, b in rows:
-        print('  %-46s %8.2f GiB' % (name, b / GiB))
+        print(f'  {name:<46s} {b / GiB:8.2f} GiB')
     bud = budget(args.card, args.fit_margin) / GiB
-    print('  %-46s %8.2f GiB / 预算 %.2f GiB  %s' % (
-        '合计', total / GiB, bud, 'OK' if total <= bud * GiB else '超出'))
-    print('  上下文对齐：请求 %d -> 整池 %d，每槽 %d（%s）' % (
-        args.ctx, notes['ctx_padded_total'], notes['ctx_per_seq'],
-        'unified 共池' if unified else '各槽独立'))
-    print('  最长上下文 %d token（%g GiB 卡，%s KV，%d 槽，mmproj=%s，%s）' % (
-        max_ctx(man, args.model, pub, args.quant, args.kv, args.np, args.mtp, args.mmproj,
-                args.cuda_ctx, args.compute, args.card, unified, args.fit_margin),
-        args.card, args.kv, args.np, args.mmproj,
-        'unified' if unified else 'non-unified'))
+    verdict = 'OK' if total <= bud * GiB else '超出'
+    print(f'  {"合计":<46s} {total / GiB:8.2f} GiB / 预算 {bud:.2f} GiB  {verdict}')
+    pool_label = 'unified 共池' if unified else '各槽独立'
+    print(f'  上下文对齐：请求 {args.ctx:d} -> 整池 {notes["ctx_padded_total"]:d}，'
+          f'每槽 {notes["ctx_per_seq"]:d}（{pool_label}）')
+    mc = max_ctx(man, args.model, pub, args.quant, args.kv, args.np, args.mtp, args.mmproj,
+                 args.cuda_ctx, args.compute, args.card, unified, args.fit_margin)
+    mode_label = 'unified' if unified else 'non-unified'
+    print(f'  最长上下文 {mc:d} token（{args.card:g} GiB 卡，{args.kv} KV，'
+          f'{args.np:d} 槽，mmproj={args.mmproj}，{mode_label}）')
     if args.mtp and not notes['mtp_sidecar_included']:
-        print('  注意：mtp=%d 只倍增了主模型循环态快照，独立 draft 权重/KV 未计入（见 stack docstring）'
-              % args.mtp)
+        print(f'  注意：mtp={args.mtp:d} 只倍增了主模型循环态快照，独立 draft 权重/KV 未计入（见 stack docstring）')
 
 
 if __name__ == '__main__':

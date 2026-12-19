@@ -6,7 +6,7 @@
 >
 > **代码**：[zero-to-llama/19-test-contrib](../19-test-contrib)。本篇不启动 llama-server，也不启动任何监听端口的程序；ctest 一律加 -E test-model-resolution，因为它会绑一个随机端口。注入错误的构建放在单独的目录，用完即删。基线是主干 0ec4027，模型是 Qwen3-0.6B Q8_0 GGUF（只在第 9 章的 llama-bench 用到），机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读：先给结论
+## 导读：先给结论
 
 - **本地命令和 CI 工作流一一对应**。build-cpu 跑 ctest -L main，behavior-check 跑 -L behavior 并排除 model 和 backend 标签，自托管机器上跑完整的 ci/run.sh，sanitizer 三种构建红了也不挡合并。本机 -L main 共 18 个测试 110 秒，其中 test-llama-context 一个占 84 秒[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/.github/workflows/build-cpu.yml)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/.github/workflows/behavior-check.yml)[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/.github/workflows/ci-self-hosted-cpu.yml)[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/.github/workflows/build-sanitize.yml)。
 - **只有 CPU 时，test-backend-ops 比的是两条 CPU 路径**。被测是默认路径，会融合、会走 llamafile sgemm；参考是 use_ref 打开的 CPU 后端，三者都关掉。全量 23415 个用例 350 秒全部通过，覆盖 150 个算子[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tests/test-backend-ops.cpp)[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/ggml-cpu.c)[[7]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/ggml-cpu.cpp)。
@@ -18,9 +18,9 @@
 
 **📎 与系列其他文档的分工**：llama-bench、PPL、KLD 的测量方法和噪声见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)，ggml 计算图和调度见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)，CPU 后端的变体和 test-backend-ops 的基本用法见 [LCPP-06｜内部｜后端与编译：CPU 变体、BLAS、repack 和 GPU 架构](./06-backends-build.md)，接入新架构后的逐层对拍见 [LCPP-18｜内部｜新模型接入：转换、计算图和逐层对拍](./18-add-model.md)。这篇只讲改完代码以后怎么测、怎么比、怎么提 PR，是系列的最后一篇。
 
-# 第 1 章 测试地图：本地命令和 CI 一一对应
+## 第 1 章 测试地图：本地命令和 CI 一一对应
 
-## 1.1 PR 上会跑什么
+### 1.1 PR 上会跑什么
 
 ![本地命令和 CI 工作流一一对应](assets/19-test-contrib/fig-01.svg)
 
@@ -30,13 +30,13 @@ build-sanitize.yml 分别打开 ASan、TSan、UBSan 编三份，跑 ctest -L mai
 
 最重的一类在自托管机器上：ci-self-hosted-cpu.yml 带着 GG_BUILD_HIGH_PERF=1 和 GG_BUILD_EXTRA_TESTS_0=1 调 ci/run.sh，另有一个 job 再加 GG_BUILD_NO_BF16=1[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/.github/workflows/ci-self-hosted-cpu.yml)。ci/README.md 给的本地命令就是这一行，把输出目录和模型缓存目录作为两个参数，GG_BUILD_CUDA=1 一类变量切换后端[[18]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ci/README.md)。
 
-## 1.2 ci/run.sh 一次跑哪些
+### 1.2 ci/run.sh 一次跑哪些
 
 ci/run.sh 的顺序是固定的。先 Debug 构建跑 ctest -L main，排除 test-opt 和 test-llama-archs。再 Release 构建跑一遍 -L main。然后跑 test_backend_ops，接着用 test-llama-archs 生成的小模型跑两项架构测试。机器不是 LOW_PERF 时，还会下载 bge-small、一个小的 rerank 模型和 Qwen3-0.6B，跑嵌入、重排和带模型的 ctest -L model，模型路径通过 LLAMACPP_TEST_MODELFILE 传进去[[19]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ci/run.sh)。
 
 test_backend_ops 这一步把并发限制在 -j 2，套 timeout 3600；有 GG_BUILD_HIGH_PERF 时只测 CPU 后端，否则测所有可用后端。源码里还留着一行 TODO，打算把超时降到 1800 秒[[19]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ci/run.sh)。本机 4 核跑同样的 test-backend-ops test -b CPU -j 2 用了 350 秒，峰值内存 5668 MiB；内存不到 6 GB 的机器跑全量会被杀，这时只能用 -o 挑算子。
 
-## 1.3 我在本机的顺序
+### 1.3 我在本机的顺序
 
 ```bash
 cd zero-to-llama/19-test-contrib
@@ -52,9 +52,9 @@ bash exp19.sh bench      # llamafile sgemm 开关的 llama-bench 对比
 
 > 🔑 **本章要点**：PR 上和 CPU 相关的检查有四类：build-cpu 跑 -L main，behavior-check 跑 -L behavior，sanitizer 三种构建不挡合并，自托管机器跑完整的 ci/run.sh。本地按同样的命令从快到慢跑一遍，CI 红了按对应的行回来复现。
 
-# 第 2 章 ctest：标签、fixture 和时间
+## 第 2 章 ctest：标签、fixture 和时间
 
-## 2.1 标签从哪来
+### 2.1 标签从哪来
 
 ![ctest 的时间几乎都在少数几个测试上](assets/19-test-contrib/fig-02.svg)
 
@@ -62,13 +62,13 @@ tests/CMakeLists.txt 里的 llama_test 和 llama_build_and_test 两个函数缺�
 
 本机 -L main 跑了 18 个测试，墙钟 109.6 秒。ctest 最后打印的 Label Time Summary 按标签组合汇总：只有 main 一个标签的 3 个测试共 0.85 秒，带 main behavior backend 三个标签的 11 个测试共 100.2 秒。时间几乎全花在后者上，而后者又几乎全是 test-llama-context 一个。
 
-## 2.2 fixture：先造模型再测
+### 2.2 fixture：先造模型再测
 
 test-llama-context 要用模型，模型由另一个测试 test-generate-models 现场生成：它调用 test-llama-archs 的 -o 选项，给每个架构造一个很小的随机权重 GGUF。两者用 ctest 的 fixture 串起来，生成的那个设 FIXTURES_SETUP generate-models，用的那个设 FIXTURES_REQUIRED generate-models[[20]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tests/CMakeLists.txt)。ctest 看到 -R 只选中 test-llama-context，也会先把 test-generate-models 跑掉，这是 fixture 的意义。
 
 test-llama-context 的属性里还有一行 ENVIRONMENT "GGML_SCHED_DEBUG_REALLOC=1"，注释写的是初始 reserve 本应覆盖的图重新分配就中止。本机这个测试 84 秒，生成模型 8.9 秒，其次是 test-tiled-mulmat 4.5 秒和 test-quantize-fns 3.9 秒，剩下的都在 3 秒以内。
 
-## 2.3 只跑和改动相关的
+### 2.3 只跑和改动相关的
 
 ```bash
 cd llama.cpp/build
@@ -82,21 +82,21 @@ ctest -L behavior -LE 'model|backend' -E test-model-resolution
 
 > 🔑 **本章要点**：测试缺省是 main 标签，可以叠加 behavior、backend 等标签。-L main 的 110 秒里 test-llama-context 占 84 秒，它靠 fixture 先生成模型。日常用 -R 挑相关测试，提交前再跑全量。
 
-# 第 3 章：behavior 标签和一个 git-lfs 的坑
+## 第 3 章：behavior 标签和一个 git-lfs 的坑
 
-## 3.1 behavior 标签管什么
+### 3.1 behavior 标签管什么
 
 behavior 标签下是分词、采样、语法、聊天模板、jinja、参数解析这类不依赖后端的行为测试。加 behavior-check 工作流的 PR 说得直白：这些测试里大多数已经不再带 main 标签，build-cpu 不会再跑它们，所以要单独一个工作流[[14]](https://github.com/ggml-org/llama.cpp/pull/31036)。它的环境变量多了一个 GGML_SCHED_DEBUG_REALLOC=1，ggml-backend.cpp 用 atoi 读它，图的规模没变却发生了重新分配时报告出来。
 
 本机 -L behavior -LE 'model|backend' 跑了 42 个测试，墙钟 78.5 秒，失败 1 个，ctest 返回码 8。最慢的两个都是 Python 驱动的：test-conversion-fp8 29.5 秒，test-jinja-py 28.8 秒，合起来就是 Label Time Summary 里 python behavior 的 58.3 秒。其余 38 个纯 behavior 测试加起来才 14.7 秒。
 
-## 3.2 test-tokenizers-ggml-vocabs 失败的原因
+### 3.2 test-tokenizers-ggml-vocabs 失败的原因
 
 失败的那个是 test-tokenizers-ggml-vocabs，3.62 秒就退出了。它的参数是 Hugging Face 上 ggml-org/vocabs 仓库的地址，脚本 test-tokenizers-repo.sh 用普通的 git clone 把仓库拉下来，再对里面每个词表跑分词测试[[21]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tests/test-tokenizers-repo.sh)。本机没装 git-lfs，clone 下来的每个 .gguf 都只有 133 个字节左右，打开一看是三行文本，第一行以 version https://git-lfs 开头。
 
 这是 git-lfs 的指针文件：仓库里只存版本、对象的 sha256 和大小，真文件要靠 git-lfs 另外下载[[22]](https://github.com/git-lfs/git-lfs/blob/main/docs/spec.md)。GGUF 加载器读到的头四个字节不是 GGUF 的魔数，直接报错。exp19.sh 的 vocabs 一步检查每个文件开头是不是 version，是就从 resolve 地址把真文件拉下来替换，然后单独重跑，7.7 秒通过。CI 机器装了 git-lfs，所以这个失败只会出现在本地。
 
-## 3.3 本地失败先分清是谁的问题
+### 3.3 本地失败先分清是谁的问题
 
 这个例子说明一件事：本地 ctest 红了，先看失败的测试和自己的改动有没有关系。我改的是融合内核，分词测试失败和它无关；看一眼日志就知道是环境问题，补环境再重跑，不要为了让它变绿去改测试。反过来，和改动相关的测试红了，就算看起来像环境问题，也要在干净的主干上跑一次对照：主干也红是环境，主干绿是自己。
 
@@ -104,9 +104,9 @@ behavior 标签下是分词、采样、语法、聊天模板、jinja、参数解
 
 > 🔑 **本章要点**：behavior 标签下是分词、采样、模板等行为测试，本机 42 个 79 秒，Python 驱动的两个占了大半。没装 git-lfs 时词表仓库 clone 下来是指针文件，补下真文件后通过。本地失败先在干净主干上对照，分清是环境还是改动。
 
-# 第 4 章 test-backend-ops：拿什么当标准答案
+## 第 4 章 test-backend-ops：拿什么当标准答案
 
-## 4.1 两个后端各算一遍
+### 4.1 两个后端各算一遍
 
 ![只有 CPU 时，test-backend-ops 比的是两条 CPU 路径](assets/19-test-contrib/fig-03.svg)
 
@@ -116,13 +116,13 @@ test-backend-ops 是 2023 年 12 月随一次 ggml 同步进来的，当时 1357
 
 use_ref 打开以后，ggml_cpu_try_fuse_ops 开头直接返回 0，矩阵乘跳过 llamafile_sgemm，flash attention 换成逐行的参考写法[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/ggml-cpu.c)[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/ops.cpp)。被测的 CPU 后端走的是默认路径，和 llama-completion 推理时一样。所以纯 CPU 机器上比的是同一个后端里的快路径和慢路径，测得到融合、sgemm、分块注意力里的错，测不到两条路径共用的那部分代码。
 
-## 4.2 nmse 和阈值
+### 4.2 nmse 和阈值
 
 比较的口径是归一化均方误差，源码注释写作 mse(a, b) / mse(a, 0)，也就是 Σ(a−b)² 除以 Σa²，缺省阈值 1e-7[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tests/test-backend-ops.cpp)。归一化让阈值和输出的量级无关，1e-7 大约对应相对误差 3e-4，比 f32 的机器精度宽得多，给累加顺序不同留了余地：同一组数换个顺序相加，结果本来就可能差几个末位[[25]](https://doi.org/10.1145/103162.103163)[[26]](https://doi.org/10.1137/1.9780898718027)。快路径用 SIMD 分组累加，参考路径逐个累加，舍入误差的差别远小于这个阈值。
 
 阈值只在中间结果的精度不一样时放宽。test_rms_norm_mul_add 对 f16 放到 1e-6、bf16 放到 1e-4，注释说融合的 ADD 可以把中间结果留在 f32，CPU 却每一步都舍入到 f16 或 bf16；2026 年 9 月的一次修改把 f16 多次 ADD 融合的阈值从 1e-7 调到 1e-6，理由相同[[27]](https://github.com/ggml-org/llama.cpp/pull/28691)。WebGPU 写 f16 时误差在 2e-7 到 3e-7 之间，于是那个后端加 f16 的组合也放宽到 1e-6，源码里留了一行 See PR 22976[[28]](https://github.com/ggml-org/llama.cpp/pull/22976)。这些放宽都只针对低精度类型，本篇的 f32 用例阈值全是 1e-7。
 
-## 4.3 全量跑一遍
+### 4.3 全量跑一遍
 
 ```bash
 cd llama.cpp/build
@@ -138,15 +138,15 @@ cd llama.cpp/build
 
 > 🔑 **本章要点**：纯 CPU 机器上，test-backend-ops 拿 use_ref 打开的 CPU 后端当参考，比的是融合、sgemm、分块注意力这几条快路径。口径是 nmse，f32 阈值 1e-7，只对 f16、bf16 放宽。全量 23415 个用例 350 秒，平时用 -o 和 -p 挑。
 
-# 第 5 章：往融合内核里注入一个错
+## 第 5 章：往融合内核里注入一个错
 
-## 5.1 RMS_NORM 加 MUL 融合的收益与条件
+### 5.1 RMS_NORM 加 MUL 融合的收益与条件
 
 RMSNorm 把一行除以它的均方根，再乘一个逐列的权重[[30]](https://arxiv.org/abs/1910.07467)。在 ggml 的计算图里这是两个节点：RMS_NORM 写出归一化的结果，MUL 再读回来乘权重。Qwen3 每层有注意力前和 FFN 前两处 norm，注意力里还对 q、k 各做一次 QK-Norm，后面紧跟 RoPE[[31]](https://arxiv.org/abs/2505.09388)[[32]](https://arxiv.org/abs/2104.09864)。0.6B 的 28 层算下来，一次前向要过一百多次这样的两步，每次都多写一遍、多读一遍中间结果。
 
 2026 年 5 月合并的一个 PR 给 CPU 后端加了第一个融合：图上 RMS_NORM 后面紧跟 MUL 时，用一个内核一次算完，中间结果不落内存，并且加了 GGML_CPU_DISABLE_FUSION 这个开关[[9]](https://github.com/ggml-org/llama.cpp/pull/22423)。它链接的讨论专门讨论 CPU 后端的算子融合该怎么做[[33]](https://github.com/ggml-org/llama.cpp/discussions/22315)。条件写在 ggml_cpu_try_fuse_ops 里：两个节点能融合，类型都是 f32，权重的 ne[0] 等于 norm 输出的 ne[0]，权重按 float 连续存放[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/ggml-cpu.c)。
 
-## 5.2 补丁：漏掉尾部
+### 5.2 补丁：漏掉尾部
 
 ```diff
 --- a/ggml/src/ggml-cpu/ops.cpp
@@ -165,7 +165,7 @@ RMSNorm 把一行除以它的均方根，再乘一个逐列的权重[[30]](https
 
 带错的源码放在单独的 bug19 目录，从主干 0ec4027 复制出来再打补丁，只编 test-backend-ops 一个目标，用完整个目录删掉。这样主干的构建一直是干净的，第 7 章修复以后直接拿主干的二进制当对照，不用来回打补丁、反复编译。
 
-## 5.3 单算子全过，融合测试变红
+### 5.3 单算子全过，融合测试变红
 
 ```bash
 bash exp19.sh bug       # 复制主干到 bug19，打补丁，只编 test-backend-ops
@@ -181,15 +181,15 @@ done
 
 > 🔑 **本章要点**：RMS_NORM 加 MUL 融合是 CPU 后端的第一个融合。我在融合内核里注入了一个漏写尾部的错：单算子测试 61/61 和 143/143 全过，融合测试 27/45 和 240/248。
 
-# 第 6 章：单算子测试漏过融合路径的原因
+## 第 6 章：单算子测试漏过融合路径的原因
 
-## 6.1 逐节点比对和整图比对
+### 6.1 逐节点比对和整图比对
 
 原因在 ggml_backend_compare_graph_backend。没传 test nodes 时，它给图里每个节点建一个只含这一个节点的视图，用 ggml_graph_view(g, i, i+1) 截出来，两个后端各算一次再比[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tests/test-backend-ops.cpp)。RMS_NORM 和 MUL 从来不在同一个视图里，ggml_can_fuse 看不到下一个节点，融合条件永远不成立，带错的分支一次都没执行。
 
 融合测试的 test_case 重写了 run_whole_graph，返回 true。这时 eval 函数把输出节点放进 test nodes，compare 函数让两个后端各算整张图，只在这些节点上回调比较[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tests/test-backend-ops.cpp)。test_rms_norm_mul_add 的 build_graph 开头还特意先做两次 ADD，注释说是为了不让 RMS_NORM 和 MUL 之间夹一个 OP_NONE，否则同样不会融合。会融合的测试必须走整图，这是写融合用例时最容易漏掉的一点。
 
-## 6.2 逐条预测失败的用例
+### 6.2 逐条预测失败的用例
 
 ![注入的错只在融合且 ne0 不是 16 的倍数时出现](assets/19-test-contrib/fig-04.svg)
 
@@ -199,7 +199,7 @@ done
 
 失败用例里最显眼的是 [4,1,65536,1]，这一组原本是给 CUDA 的 gridDim 上限加的，宽度 4 小于 16，一列都没写，nmse 1.07。RMS_NORM_MUL_ROPE 的这个形状在 ROPE 和 SET_ROWS 两个节点上分别报 2.00 和 1.00；其余 6 个失败都报在 MUL 节点上，这几个用例 rope=0，图的输出就是 MUL。看到报错的节点名是 MUL，不要以为是 MUL 内核坏了，坏的是把 MUL 吞进去的融合内核。
 
-## 6.3 误差跟着漏掉的比例走
+### 6.3 误差跟着漏掉的比例走
 
 ![误差跟着漏掉的比例走](assets/19-test-contrib/fig-05.svg)
 
@@ -211,9 +211,9 @@ done
 
 > 🔑 **本章要点**：单算子测试逐节点截图来算，融合条件永远不成立；融合测试靠 run_whole_graph 让整张图一起算。按会不会融合加 ne0 是否 16 的倍数，293 个用例全部预测对。只漏 1/16385 时 nmse 仍有 1.6e-5，阈值 1e-7 能抓住一列没写。
 
-# 第 7 章：定位、修复和回归用例
+## 第 7 章：定位、修复和回归用例
 
-## 7.1 一个环境变量二分
+### 7.1 一个环境变量二分
 
 ![一个环境变量就能判断错在不在融合路径](assets/19-test-contrib/fig-06.svg)
 
@@ -221,13 +221,13 @@ done
 
 这个开关对真实推理同样有效。llama-completion 输出突然变差、又怀疑是新加的融合时，加上 GGML_CPU_DISABLE_FUSION=1 再跑同一个提示，结果恢复就基本锁定了范围。use_ref 没有环境变量，只能通过 proc address 打开，它同时关掉 sgemm 和分块注意力，适合在自己写的测试程序里当第二道开关。
 
-## 7.2 修复和回归用例
+### 7.2 修复和回归用例
 
 修复就是删掉补丁，用主干的二进制再跑：RMS_NORM_MUL_ADD 45/45，RMS_NORM_MUL_ROPE 248/248。真实的修 bug PR 要多一步，CONTRIBUTING.md 要求先有一个能复现的 issue，再带一个修前失败、修后通过的回归测试，没有测试的修复可能被直接关掉[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/CONTRIBUTING.md)。本篇的实验正好给出这个对：同一个用例，带错 FAIL，修后 OK。
 
 仓库的评审清单对测试另有两条：不许写依赖时间的测试，代码和注释只用 ASCII[[34]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/skills/code-review/SKILL.md)。新加算子还要跑 test-backend-ops support --output csv 生成后端支持表，再用 scripts/create_ops_docs.py 重新生成 docs/ops.md[[35]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/ops.md)。给融合内核写用例时，我会照着已有的写法挑三类宽度：小于 SIMD 宽度的、不是它倍数的、很大的奇数，并且确认 run_whole_graph 返回 true。
 
-## 7.3 融合有没有发生
+### 7.3 融合有没有发生
 
 测试过了还有一种情况没覆盖：融合根本没发生。比如有人改了图的构建顺序，RMS_NORM 和 MUL 之间多了一个节点，结果照样对，只是变慢了。仓库为此有 test-fusion，用 test-llama-archs 生成的小模型统计每个设备上各种融合发生了多少次，和 tests/fusion 下按设备存的 CSV 基线核对[[36]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tests/test-fusion.cpp)[[37]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tests/fusion/README.md)。
 
@@ -235,9 +235,9 @@ done
 
 > 🔑 **本章要点**：GGML_CPU_DISABLE_FUSION=1 不用重编就能判断错在不在融合路径，45/45 全过。修 bug 要带修前失败、修后通过的用例，宽度挑小于、不整除和很大的奇数。test-fusion 能查融合次数，但 CPU 后端还不支持。
 
-# 第 8 章：算子级的性能对比
+## 第 8 章：算子级的性能对比
 
-## 8.1 test-backend-ops perf 测什么
+### 8.1 test-backend-ops perf 测什么
 
 ![融合在小批量上快，大批量上几乎没差别](assets/19-test-contrib/fig-07.svg)
 
@@ -257,13 +257,13 @@ done
 python3 scripts/compare-llama-bench.py --tool test-backend-ops -i logs/fuse.sqlite -b fuse0 -c fuse1
 ```
 
-## 8.2 结果
+### 8.2 结果
 
 六个形状的加速比在 1.00 到 1.43 之间。第二维是 1 的那几行快得明显：[4096,1,1,1] 1.27x，[128,8,1,1] 带 set_rows 的 1.43x。第二维 512 时一次处理的数据多，访存已经摊薄，[4096,512,1,1] 只有 1.02x，[128,32,512,1] 是 1.00x，基本等于没变。
 
 例外是 [128,8,512,1] 带 set_rows 的那行，143 到 202 GB/s，也是 1.41x。看原始行就知道这个数不能信：开融合的两轮分别是 130.8 和 273.4 GB/s，同一个配置差了一倍；关融合的 [128,8,1,1] 两轮是 13.5 和 35.6。compare-llama-bench.py 对多轮取 AVG 后只给一个数，不报离散程度，原始行要自己从 SQLite 里查。
 
-## 8.3 噪声从哪来
+### 8.3 噪声从哪来
 
 单个节点的耗时在微秒级，一次调度、一次页错误、一次频率变化都能让一轮的结果翻倍。Mytkowicz 等人做过一个著名的实验：只改环境变量的总长度或链接顺序，同一个程序测出来的速度就会明显变化，足以让测量者误以为是自己的优化起了作用[[11]](https://doi.org/10.1145/1508244.1508275)。云主机上还有邻居争抢缓存和内存带宽，这台 4 核 EPYC 只有一个 32 MiB 的 L3。
 
@@ -271,9 +271,9 @@ Hoefler 和 Belli 总结的基准测试规则里，最基本的几条是报告�
 
 > 🔑 **本章要点**：perf 模式按真实形状测带宽，同一个二进制开关 GGML_CPU_DISABLE_FUSION 各跑一次就能比。融合在第二维为 1 时快 1.1 到 1.4 倍，第二维 512 时基本没差。compare 只给平均值，开融合的 [128,8,512,1] 两轮差一倍，要看原始行。
 
-# 第 9 章 端到端：llama-bench 的 A/B
+## 第 9 章 端到端：llama-bench 的 A/B
 
-## 9.1 两份构建交替跑
+### 9.1 两份构建交替跑
 
 ![同一 commit 的两份构建：llamafile sgemm 关和开](assets/19-test-contrib/fig-08.svg)
 
@@ -293,13 +293,13 @@ python3 scripts/compare-llama-bench.py -i logs/bench.sqlite -b sgemm0 -c sgemm1
 
 Qwen3-0.6B Q8_0，4 线程，每个测试 -r 3。pp64 从 187 到 326 t/s，pp512 从 191 到 333 t/s，都是 1.74x。tg32 从 54.81 到 51.39，0.94x，看起来关掉 sgemm 生成反而更快。
 
-## 9.2 0.94x 是不是回退
+### 9.2 0.94x 是不是回退
 
 不是。生成阶段每步只有一个 token，矩阵乘退化成矩阵乘向量，sgemm 在这里几乎不起作用，两份构建走的是同样的点积。看原始行：关 sgemm 的 tg32 两轮是 57.93 和 51.69，相差 12%，而 llama-bench 每轮自报的标准差只有 0.14 和 0.55。轮内很稳、轮间差一成，这就是第 8 章说的机器状态漂移，平均以后的 0.94x 落在噪声里。
 
 提示处理的 1.74x 就不一样：开 sgemm 的 pp64 两轮是 317 和 335，第一轮标准差 31.6，有一定抖动，可两轮都远高于关 sgemm 的 187 左右。判断一个差异是不是真的，我看两条：轮间差是否小于两组之间的差，交替顺序换过来结论是否不变。满足这两条的写进 PR，不满足的要么多跑几轮，要么写明是噪声。
 
-## 9.3 两个 commit 的对比流程
+### 9.3 两个 commit 的对比流程
 
 比较两个 commit 时不用自己写脚本。compare-llama-bench.py 是 2024 年 1 月加的，用 SQLite 当中间格式，按 build_commit 分组[[42]](https://github.com/ggml-org/llama.cpp/pull/4844)；一个月后又加了 compare-commits.sh，给两个 commit 依次 checkout、编译、跑分、入库，最后调用对比脚本[[43]](https://github.com/ggml-org/llama.cpp/pull/5521)[[44]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/scripts/compare-commits.sh)。用法是 compare-commits.sh 加两个 commit 再加工具名和参数，构建目录是 build-bench，测 CUDA 时在前面加 GGML_CUDA=1。
 
@@ -309,9 +309,9 @@ Qwen3-0.6B Q8_0，4 线程，每个测试 -r 3。pp64 从 187 到 326 t/s，pp51
 
 > 🔑 **本章要点**：同一 commit 的两份构建交替跑 llama-bench，sgemm 让提示处理快 1.74 倍，tg32 的 0.94x 轮间差一成，是噪声。比较两个 commit 用 compare-commits.sh，它只跑一轮，重要的结论自己交替多跑几轮。
 
-# 第 10 章 提 PR：规则和清单
+## 第 10 章 提 PR：规则和清单
 
-## 10.1 动手之前
+### 10.1 动手之前
 
 ![从改代码到提 PR](assets/19-test-contrib/fig-09.svg)
 
@@ -319,13 +319,13 @@ CONTRIBUTING.md 开头就是查重：先搜已有的 issue、PR 和讨论，新�
 
 改 ggml 的 PR 在本地要过这几项：完整的 CI 脚本、至少两个后端上的 test-backend-ops、llama-perplexity 和 llama-bench 的前后对比，新算子要加测试用例[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/CONTRIBUTING.md)。只有一台 CPU 机器时，两个后端这一条我做不到，PR 描述里要如实写明只测了 CPU，请评审者或 CI 补上。评审清单的 ggml 一节同样要求更新 docs/ops.md、给出性能数据[[34]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/skills/code-review/SKILL.md)[[35]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/ops.md)。
 
-## 10.2 AI 的用法
+### 10.2 AI 的用法
 
 仓库对 AI 的规定很具体。AGENTS.md 允许用 AI 生成代码，不允许提交自己不理解的代码，提交者对代码负全部责任；PR 描述、提交信息和对评审的回复不能让 AI 写，完全自主的智能体不能贡献，自动批量提的 PR 也不接受[[45]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/AGENTS.md)。CONTRIBUTING.md 要求如实声明 AI 用法，未声明的使用可能导致永久封禁[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/CONTRIBUTING.md)。
 
 PR 模板分 Overview、Additional information 和 Requirements 三块，最后有一行 AI usage disclosure，要选 YES 或 NO，选 YES 时说明用在哪里[[46]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/.github/pull_request_template.md)。AGENTS.md 里还有一句我很认同：能做到 90% 的更简单的改动，比做到 100% 的复杂改动更可取[[45]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/AGENTS.md)。本篇注入错误的补丁只有三行，用来演示正好；真提 PR 时，改动越小，评审越快。
 
-## 10.3 评审和合并
+### 10.3 评审和合并
 
 合并要两位维护者批准，CI 全绿后由维护者 squash 合并，标题格式是 module : title (#issue)，比如 utils : fix typo in utils.py (#1234)[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/CONTRIBUTING.md)。批准人数是 2026 年 7 月从一人改成两人的，那次修改同时加了 merge ready 标签的说明：维护者认为可以合并时打上这个标签，出于安全考虑要求两人把关[[47]](https://github.com/ggml-org/llama.cpp/pull/26178)。所以 PR 的标题和第一段描述最好就按这个格式写，省得维护者合并时再改。
 
@@ -352,7 +352,7 @@ PR 模板分 Overview、Additional information 和 Requirements 三块，最后�
 
 这一篇是机制部分的最后一篇。从 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md) 的测量方法，到 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md) 的计算图和调度、[LCPP-06｜内部｜后端与编译：CPU 变体、BLAS、repack 和 GPU 架构](./06-backends-build.md) 的 CPU 后端，再到 [LCPP-18｜内部｜新模型接入：转换、计算图和逐层对拍](./18-add-model.md) 的新模型接入，前面讲的都是怎么读代码、怎么测；这篇补上最后一步，改完以后怎么证明它对、证明它快，再交给上游。本机 -L main 110 秒，test-backend-ops 全量 6 分钟，这两步跑完再推 PR，CI 上大多数红灯都能提前在本地看到。再往后的 [LCPP-20｜实战｜24 GB 单卡：Qwen3-32B 和 Qwen3.8-27B](./20-qwen-24g.md) 和 [LCPP-21｜实战｜一台机器跑 DeepSeek-V4.1-Flash](./21-deepseek-v41.md) 是两篇实战，不讲新机制，把前面的账本和参数拼到具体机器上。
 
-# 参考文献
+## 参考文献
 
 按正文首次引用顺序编号，资料截至 2026 年 10 月初。
 
