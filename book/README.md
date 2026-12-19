@@ -8,7 +8,7 @@
 >
 > **代码**：[zero-to-llama](../README.md)，每章一个目录。脚本只依赖 Python 标准库，没有 GPU 也能做完大部分练习。
 
-# 导读：先给结论
+## 导读：先给结论
 
 - **llama.cpp 的核心竞争力是“哪里都能跑”**。同一份 GGUF 文件，在 x86 和 ARM 的 CPU、苹果 Metal、NVIDIA CUDA、AMD HIP、Vulkan、SYCL、昇腾 CANN 上都能直接加载，后端列表在主干 README 里有 17 项[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/README.md)。在一张 H100 上拼高并发吞吐，它比不过 vLLM 和 SGLang。在单用户、低并发、显存不够、甚至没有 GPU 的场景里，它几乎是唯一的成熟选择。
 - **单用户 decode 是读权重的速度问题**。每生成一个 token，要把全部激活参数从内存读一遍，算力几乎闲着。我在 4 核 EPYC 上实测 Qwen3-0.6B：prompt 处理随线程数近似线性增长（1 线程 137 t/s，4 线程 480 t/s），生成速度到 3 线程就饱和在 75 t/s 左右。这是 Roofline 模型里典型的带宽受限区[[2]](https://doi.org/10.1145/1498765.1498785)[[3]](https://arxiv.org/abs/2402.16363)，全系列的调参都从这里出发。
@@ -23,9 +23,9 @@
 
 ---
 
-# 第 1 章：系列结构与组织方式
+## 第 1 章：系列结构与组织方式
 
-## 1.1 四级路线
+### 1.1 四级路线
 
 前 19 章分成四级，每一级有明确的出口能力，前一级的练习是后一级的输入；20 到 22 三篇是实战，不再讲新机制，只拿前面的账本和参数给一台具体的机器出配置。我刻意把“账本”和“测量”放在最前面：不会算内存、不会测质量，后面所有调参都只能凭感觉。
 
@@ -39,13 +39,13 @@
 
 ![前三级约两个月，第四级没有终点](assets/00-index/fig-02.svg)
 
-## 1.2 章节落在架构上的位置
+### 1.2 章节落在架构上的位置
 
 llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量库、计算图、各硬件后端和调度器，GGUF 文件格式也定义在这一层[[7]](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)。中间是 libllama：模型加载、每种架构的计算图构建、KV cache、批处理和采样。最上面是 common 和 tools：参数解析、聊天模板、各个命令行工具和 llama-server。我读源码时一直按这三层定位问题，章节也按这三层分配。
 
 ![仓库分三层，每章都落在其中一层](assets/00-index/fig-03.svg)
 
-## 1.3 每章的固定结构
+### 1.3 每章的固定结构
 
 每章都按同一个顺序写，方便当手册查：
 
@@ -57,7 +57,7 @@ llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量�
 4. **踩坑与排障**：我遇到的现象、根因和处理办法。
 5. **练习与验收**：对应代码目录里的脚本，以及读完应该能回答的问题。
 
-## 1.4 版本基线
+### 1.4 版本基线
 
 > 💡 **常见误区**：拿网上的命令直接套在自己的版本上。llama.cpp 主干变化很快，参数名和默认值隔几周就可能变。本系列所有命令、源码行号和默认值都以下面的基线为准，读到不一致时先看自己的版本。
 
@@ -77,9 +77,9 @@ llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量�
 
 ---
 
-# 第 2 章：二十三章清单
+## 第 2 章：二十三章清单
 
-## 2.1 L1 跑起来
+### 2.1 L1 跑起来
 
 | 章节 | 回答的问题 | 代码目录与交付 |
 |---|---|---|
@@ -87,7 +87,7 @@ llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量�
 | [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md) | 一个模型在某台机器上 decode 能跑多快、prompt 处理能跑多快、最多能开多长上下文，在启动前怎么算 | 02-ledger：内存、带宽和 Roofline 计算器，fit_ledger.py 拟合速度系数，STREAM 与峰值算力探针 |
 | [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md) | llama-bench 的 pp、tg、depth 分别测什么；PPL、KLD、top-1 一致率怎么跑、怎么读；噪声多大才算差异 | 03-bench-ppl：bench_stats.py 多轮方差统计，parse_ppl.py 解析 PPL 和 KLD 报告 |
 
-## 2.2 L2 读懂内部
+### 2.2 L2 读懂内部
 
 | 章节 | 回答的问题 | 代码目录与交付 |
 |---|---|---|
@@ -99,7 +99,7 @@ llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量�
 | [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md) | 采样链的顺序；GBNF 和 JSON Schema 约束；Jinja 聊天模板和工具调用解析；为什么同一个模型在不同客户端回答不一样 | 09-sampling-grammar：samp_sim.py 采样链模拟，render_tmpl.py 渲染聊天模板，samp_bench 采样器测速 |
 | [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md) | 线程数、ubatch、repack、mmap 与 mlock、NUMA、大页；怎么判断已经到了带宽上限 | 10-cpu-tuning：cpu_probe 拓扑探测，十三组线程、绑核、等待、repack、tiled、加载和带宽实验 |
 
-## 2.3 L3 扩展
+### 2.3 L3 扩展
 
 | 章节 | 回答的问题 | 代码目录与交付 |
 |---|---|---|
@@ -109,7 +109,7 @@ llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量�
 | [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md) | 槽位、连续批处理、前缀缓存复用；OpenAI 兼容接口的行为差异；并发压测和指标 | 14-server：batched-bench 并发与统一 KV，slot_sim 复刻选槽与 RAM 缓存，上下文分账对账 |
 | [LCPP-15｜内部｜多模态：mmproj、图片切块和音频](./15-multimodal.md) | mtmd 如何把图像和音频编码成 token；mmproj 文件；图像 token 的预算 | 15-multimodal：mm_probe 计块与编码计时，mm_tokens 复刻三种模型的 token 计数，看图和转写 |
 
-## 2.4 L4 生产与贡献
+### 2.4 L4 生产与贡献
 
 | 章节 | 回答的问题 | 代码目录与交付 |
 |---|---|---|
@@ -118,7 +118,7 @@ llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量�
 | [LCPP-18｜内部｜新模型接入：转换、计算图和逐层对拍](./18-add-model.md) | convert_hf_to_gguf 里注册架构；在 libllama 里写计算图；怎么用 logits 对拍验证 | 18-add-model：dump_logits 取每层出口，compare 算 KLD 和逐层余弦，inject 注入转换错，tok_compare 比分词 |
 | [LCPP-19｜内部｜测试与贡献：ctest、test-backend-ops、性能对比和 PR](./19-test-contrib.md) | test-backend-ops 和各种单测；CI 跑什么；怎么读一个性能 PR、怎么写自己的 PR | 19-test-contrib：ctest 标签与 fixture，test-backend-ops 注入融合内核错误，perf_fuse 和 bench_ab 交替 A/B，load_sql 入库 |
 
-## 2.5 实战
+### 2.5 实战
 
 | 章节 | 回答的问题 | 代码目录与交付 |
 |---|---|---|
@@ -129,7 +129,7 @@ llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量�
 
 ---
 
-# 第 3 章：三条读法
+## 第 3 章：三条读法
 
 二十二章全读完要两个月以上。我建议按场景挑一条主线，其余章节需要时再查；主线读完，再到 20、21 或 22 篇看这些机制在一台具体机器上怎么组合。
 
@@ -155,20 +155,20 @@ llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量�
 
 ---
 
-# 第 4 章：起步前的准备
+## 第 4 章：起步前的准备
 
-## 4.1 前置知识
+### 4.1 前置知识
 
 - **Transformer 推理**：知道 prefill 和 decode 的区别、KV cache 存的是什么。不熟的话先跑一遍 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md) 的加载日志对账，再读 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md) 的账本和 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md) 的 KV 一章，够用。
 - **C 和 C++ 的阅读能力**：能看懂结构体、指针和模板的大意即可，L1 不需要。
 - **Python**：所有练习脚本都是 Python 标准库写的。
 - **Linux 命令行**：cmake、git、环境变量。
 
-## 4.2 硬件
+### 4.2 硬件
 
 L1 和 L2 全部可以在一台普通的 x86 或苹果 M 系列机器上完成，我自己就是在一台 4 核 8 GB 的云主机上做的全部实测。L3 的 GPU 章节需要一张 NVIDIA 或 AMD 显卡才能复现，没有的话可以用账本计算器做完练习，再读文中引用的公开日志。20 到 22 三篇实战同样是先推算后上机，文末各有一张上机核对清单。
 
-## 4.3 编译
+### 4.3 编译
 
 ```bash
 git clone https://github.com/ggml-org/llama.cpp
@@ -180,7 +180,7 @@ cmake --build build -j
 
 GPU 版本只需在第一步加上对应开关，比如 -DGGML_CUDA=ON 或 -DGGML_VULKAN=ON，完整矩阵见 LCPP-06 和主干的 build.md[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/build.md)。
 
-## 4.4 配套仓库
+### 4.4 配套仓库
 
 ```bash
 git clone https://github.com/zyaochen/zero-to-llama.git
@@ -193,13 +193,13 @@ python3 parse_load_log.py sample_load.log
 
 ---
 
-# 第 5 章：学习节奏、验收和下一步
+## 第 5 章：学习节奏、验收和下一步
 
-## 5.1 节奏
+### 5.1 节奏
 
 我的建议是每周两章，每章花一半时间读、一半时间跑练习。读完不跑，数字记不住；跑了不对账，就不知道自己哪里理解错了。
 
-## 5.2 每级验收
+### 5.2 每级验收
 
 - [ ] **L1**：给一个没见过的 GGUF 文件和上下文长度，在启动前算出权重、KV 和计算缓冲三项，和 -v 日志偏差小于 5%；给两份量化文件，用 KLD 说清哪个更好、差异是否显著。
 
@@ -213,7 +213,7 @@ python3 parse_load_log.py sample_load.log
 
 > 🔑 **小结**：先读 01 和 03，把内存账本和测量方法练熟，再按自己的场景挑一条主线，读完去 20、21 或 22 篇把配置拼出来。每章的数字都绑定在主干 0ec4027、Qwen3-0.6B 和 4 核 EPYC 上，换机器、换版本之后先重跑对应练习，再拿自己的数字下结论。
 
-# 参考文献
+## 参考文献
 
 按正文首次引用顺序编号，资料截至 2026 年 10 月初。
 
@@ -235,7 +235,7 @@ python3 parse_load_log.py sample_load.log
 
 ---
 
-## 章节列表
+### 章节列表
 
 - [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md)
 - [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)

@@ -6,7 +6,7 @@
 >
 > **代码**：[zero-to-llama/07-quantization](../07-quantization)。dequant.py、type_mix.py 和 collect_results.py 只依赖 Python 标准库，15 个变体和 4 组配方实验的日志随仓库提供。基线是主干 0ec4027，模型是 Qwen3-0.6B（bf16 和 19 个量化文件），机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读：先给结论
+## 导读：先给结论
 
 - **“4 bit”要换算成 BPW 看**。Q4_0 每 32 个权重一个 fp16 比例，4.5 BPW；Q4_K 每 256 个权重一个 144 字节的超级块，也是 4.5 BPW。Q4_K_M 这个文件类型在 Qwen3-0.6B 上实测 5.09 BPW，因为输出层和一半层的 attn_v、ffn_down 升到了 Q6_K。所有块的字节数都写在 ggml-common.h 的 static_assert 里[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-common.h)[[2]](https://github.com/ggml-org/llama.cpp/pull/1684)。
 - **Q4_K_M 是一份配方**。我按 llama-quant.cpp 的规则逆推，311 个张量全部对上：输出层 Q6_K，占全文件 27%；28 层里 14 层的 attn_v 和 ffn_down 是 Q6_K，其余 Q4_K。升级哪些层由一行 use_more_bits 决定[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-quant.cpp)。
@@ -19,13 +19,13 @@
 
 **📎 与系列其他文档的分工**：本篇只讲权重量化：块格式、配方、imatrix 和质量验收。第一次跑通 llama-quantize 的命令在 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md)；KLD 的 ± 怎么读、自检零点偏差和配对检验在 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；GGUF 怎么存这些张量在 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)；KV cache 量化和激活旋转在 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)；量化类型在 CPU 上的内核和 repack 在 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)。路线和全部章节见 [LCPP-00｜索引｜从 0 开始 llama.cpp：路线、章节与练习](./README.md)。
 
-# 第 1 章 问题：同样叫 4 bit，差别从哪来
+## 第 1 章 问题：同样叫 4 bit，差别从哪来
 
-## 1.1 两个 4 bit 文件
+### 1.1 两个 4 bit 文件
 
 我第一次认真对比量化文件，是因为两个都标着 4 bit 的 Qwen3-0.6B：一个 Q4_0，442 MiB；一个 Q4_K_M，456 MiB。我原以为差 14 MiB 无关紧要，结果一个 KLD 0.214，一个 0.114，差了将近一倍。再加 imatrix，Q4_K_M 降到 0.072，体积不变。同样的 bit 预算，能做出 KLD 差三倍的文件。
 
-## 1.2 块格式、配方和校准各管一层
+### 1.2 块格式、配方和校准各管一层
 
 差别来自三个互相独立的选择，后面按这三层拆：
 
@@ -33,7 +33,7 @@
 2. **配方**：每个张量用哪种块格式。哪些张量对误差敏感、值得多给 bit。它决定文件总大小和误差落在哪些张量上。
 3. **校准**：量化时用什么权重衡量误差。不带 imatrix 时按权重本身的大小加权，带 imatrix 时按这一列输入激活的能量加权。它决定误差落在模型看得见还是看不见的通道上。
 
-## 1.3 症状对照
+### 1.3 症状对照
 
 | 现象 | 根因在哪一层 | 本篇位置 |
 |-|-|-|
@@ -43,15 +43,15 @@
 | IQ3_XXS 在这台 x86 CPU 上比更大的 Q4_K_M 还慢 | 块格式：i-quants 解码要查码本，也没有 repack 内核 | 第 3、10 章 |
 | llama-quantize 报 Missing importance matrix | IQ1、IQ2、IQ3_XXS 等类型强制要求 imatrix | 第 3 章 |
 
-# 第 2 章 块格式：legacy 和 k-quants
+## 第 2 章 块格式：legacy 和 k-quants
 
-## 2.1 Q4_0 和 Q8_0
+### 2.1 Q4_0 和 Q8_0
 
 把浮点数映射到少数几个整数，最基本的做法是均匀仿射量化：x ≈ d × q + m，d 是步长，m 是偏移；只有 d 的叫对称量化[[7]](https://arxiv.org/abs/2103.13630)[[8]](https://arxiv.org/abs/2106.08295)。权重的动态范围在一个张量里差别很大，所以要分块，每块各自一个 d。llama.cpp 最早的格式就是这样：32 个权重一块，Q8_0 存一个比例和 32 个 int8，34 字节，8.5 BPW；Q4_0 存一个比例和 32 个 4 bit 值，18 字节，4.5 BPW，反量化是 x = d × (q − 8)。比例从 fp32 改成 fp16 是 2023 年 5 月的事，Q4_0 因此从 5 BPW 降到 4.5[[9]](https://github.com/ggml-org/llama.cpp/pull/1508)。
 
 Q4_0 每块只有比例没有偏移。块内权重偏向一侧时，一半格点用不上。Q4_1、Q5_1 加了偏移，可 32 个权重配 4 字节元数据，开销太大。今天 Q4_0 在 CPU 上仍有一个优势：结构简单、对齐规整，x86、ARM、RISC-V 上都有 repack 内核，第 10 章会讲到。
 
-## 2.2 k-quants：256 个权重一个超级块
+### 2.2 k-quants：256 个权重一个超级块
 
 k-quants 是 2023 年 6 月合入的，核心是两级量化：256 个权重组成一个超级块，切成 8 个或 16 个子块；每个子块有自己的比例和偏移，这些比例本身再量化成 4、6 或 8 bit，只在超级块级别存 fp16[[2]](https://github.com/ggml-org/llama.cpp/pull/1684)。比例变细了，元数据却摊得很薄。
 
@@ -71,7 +71,7 @@ k-quants 是 2023 年 6 月合入的，核心是两级量化：256 个权重组�
 
 字节数都能在 ggml-common.h 的 static_assert 上核对：Q2_K 在第 309 行，Q4_K 在第 338 行，Q6_K 在第 368 行，比如 sizeof(block_q6_K) == sizeof(ggml_half) + QK_K/16 + 3\*QK_K/4[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-common.h)。Hugging Face 的 GGUF 文档也有一张类型表，写了每种类型的反量化公式和 BPW，可以对照着看[[10]](https://huggingface.co/docs/hub/gguf)。
 
-## 2.3 拆开一个超级块
+### 2.3 拆开一个超级块
 
 为了确认自己真懂了，我写了 dequant.py，不依赖 llama.cpp，直接从 GGUF 里读出 blk.0.ffn_up.weight 的第一个超级块拆开：
 
@@ -89,9 +89,9 @@ $ python3 dequant.py q-Q4_K_M.gguf blk.0.ffn_up.weight --ref qwen3-0.6b-bf16.ggu
 
 > 💡 **常见误区**：6 bit scale 的打包顺序和直觉不同。前 4 个子块的 scale、min 放在 12 字节里前 8 字节的低 6 位；后 4 个子块的低 4 位放在后 4 字节，高 2 位借用前 8 字节的最高 2 位。我第一版反量化直接按顺序切 6 bit，误差 40%，对着 get_scale_min_k4 才改对。test_quantization.py 里专门留了打包往返的用例。
 
-# 第 3 章 块格式：i-quants 和码本
+## 第 3 章 块格式：i-quants 和码本
 
-## 3.1 从格点到码本
+### 3.1 从格点到码本
 
 k-quants 的量化值仍落在均匀格点上。2024 年初 llama.cpp 陆续加了 IQ 系列：IQ2_XXS 在 1 月初，IQ3_XXS 在 1 月底，IQ1_S 在 2 月，IQ4_NL 和 IQ4_XS 在 2 月下旬[[11]](https://github.com/ggml-org/llama.cpp/pull/4773)[[12]](https://github.com/ggml-org/llama.cpp/pull/5196)[[13]](https://github.com/ggml-org/llama.cpp/pull/5453)[[14]](https://github.com/ggml-org/llama.cpp/pull/5590)[[15]](https://github.com/ggml-org/llama.cpp/pull/5747)。思路来自 QuIP 一脉：QuIP 先用随机正交变换让权重不相干，再做 2 bit 量化；QuIP# 换成 Hadamard 变换，并把 8 个权重当成一个向量，从 E8 格点构造的码本里挑最近的点存索引[[16]](https://arxiv.org/abs/2307.13304)[[17]](https://arxiv.org/abs/2402.04396)。E8 是 8 维里堆积密度最高的格，同样的码字数量下平均量化误差更小[[18]](https://doi.org/10.1007/978-1-4757-6568-7)。
 
@@ -113,7 +113,7 @@ for (int l = 0; l < 4; ++l) {
 }
 ```
 
-## 3.2 非均匀电平：IQ4_NL 和 IQ4_XS
+### 3.2 非均匀电平：IQ4_NL 和 IQ4_XS
 
 IQ4_NL 走另一条路：仍然逐个量化，但 16 个电平不等距。源码第 1120 行的 kvalues_iq4nl 是 −127、−104、−83、−65、−49、−35、−22、−10、1、13、25、38、53、69、89、113，越靠近 0 越密，贴合权重的钟形分布。均方误差最小的非均匀电平是 Lloyd 在 1982 年的经典问题[[19]](https://doi.org/10.1109/TIT.1982.1056489)。QLoRA 的 NF4 也是同一个思路，按正态分布的分位数放 16 个电平[[20]](https://arxiv.org/abs/2305.14314)。SqueezeLLM 更进一步，用按敏感度加权的 k-means 为每一行单独求电平[[21]](https://arxiv.org/abs/2306.07629)。
 
@@ -129,7 +129,7 @@ IQ4_NL 块大小 32，18 字节，4.5 BPW，和 Q4_0 一样大，只是电平换
 | IQ3_S | 110 | 3.4375 | 512 项码本 | 422 |
 | IQ4_XS | 136 | 4.25 | 16 个非均匀电平 + 6 bit scale | 460 |
 
-## 3.3 码本类型离不开 imatrix，在 x86 上也更慢
+### 3.3 码本类型离不开 imatrix，在 x86 上也更慢
 
 低于 3 bit 的码本类型离不开 imatrix。llama-quant.cpp 第 902 行的 tensor_requires_imatrix 对 IQ1_S、IQ1_M、IQ2_XXS、IQ2_XS、IQ2_S、IQ3_XXS 以及 Q2_K_S 这个文件类型要求必须有 imatrix，token_embd 和 output 除外；源码注释写着 k-type 量化不需要 imatrix[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-quant.cpp)。码本只有几百个点，挑哪个点、翻哪个符号都要靠重要性来定，没有它就只能按权重大小猜。
 
@@ -137,9 +137,9 @@ IQ4_NL 块大小 32，18 字节，4.5 BPW，和 Q4_0 一样大，只是电平换
 
 > 🔑 **本章要点**：k-quants 是两级的均匀量化，i-quants 是码本或非均匀电平。IQ3_XXS 及以下的码本类型离不开 imatrix；IQ4_XS 比 Q4_K 小 6%，在这台 CPU 上速度和 Q4_K_M 分不开。
 
-# 第 4 章 配方：Q4_K_M 不是全 Q4_K
+## 第 4 章 配方：Q4_K_M 不是全 Q4_K
 
-## 4.1 读出一个文件的真实配方
+### 4.1 读出一个文件的真实配方
 
 文件名里的 Q4_K_M 是 llama_ftype，意思是以 Q4_K 为主的中号配方。每个张量最终用什么类型，由 llama-quant.cpp 的 llama_tensor_get_type_impl 一条条规则决定[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-quant.cpp)。GGUF 头里的 general.file_type 也只是多数张量的类型，规范里写明它可以从张量类型推出来[[23]](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)。我写了 type_mix.py 按张量角色汇总：
 
@@ -164,7 +164,7 @@ Q4_K_M 规则推导：311/311 个张量一致
 
 最大的单个张量是输出层：词表 151936 × 隐藏维 1024，Q6_K 下 121.7 MiB，占全文件 27%[[24]](https://arxiv.org/abs/2505.09388)。小模型配大词表，输出层和嵌入层加起来接近一半体积。小模型比大模型更难压，这是原因之一：大头张量恰好是最不能随便压的那个。
 
-## 4.2 use_more_bits：哪 14 层被升级
+### 4.2 use_more_bits：哪 14 层被升级
 
 attn_v 和 ffn_down 的升级规则是一行 lambda：
 
@@ -179,7 +179,7 @@ Qwen3-0.6B 有 28 层，n_layers/8 = 3，7 × 28 / 8 = 24。前三层 0、1、2 
 
 ![28 层里有 14 层的 attn_v 和 ffn_down 升到 Q6_K](assets/07-quantization/fig-04.svg)
 
-## 4.3 优先升级 attn_v 和 ffn_down 的原因
+### 4.3 优先升级 attn_v 和 ffn_down 的原因
 
 k-quants 的 PR 只给了结论：Q4_K_M 对一半的 attention.wv 和 feed_forward.w2 用 Q6_K，其余 Q4_K；Q3_K_M 对 wv、wo、w2 用 Q4_K[[2]](https://github.com/ggml-org/llama.cpp/pull/1684)。理由是逐个张量做消融得来的经验。我的理解是，这两类都是输出侧的投影，误差直接加到残差流上，后面没有 softmax 或激活函数把它压掉。
 
@@ -189,9 +189,9 @@ k-quants 的 PR 只给了结论：Q4_K_M 对一半的 attention.wv 和 feed_forw
 
 > 🔑 **本章要点**：Q4_K_M 是规则生成的混合配方：输出层 Q6_K，attn_v 和 ffn_down 按 use_more_bits 一半升 Q6_K。小模型的输出层占体积 27%，是配方里最大的一项。
 
-# 第 5 章 配方实验：哪个 bit 最值钱
+## 第 5 章 配方实验：哪个 bit 最值钱
 
-## 5.1 四组只改配方的实验
+### 5.1 四组只改配方的实验
 
 第 4 章读出了 Q4_K_M 的配方，下一步是问每一处升级值多少。我用同一个 bf16 源文件做了四组实验，块格式和校准都不动，只用 --output-tensor-type 和 --pure 改配方[[29]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/quantize/README.md)。评测是 wikitext-2 测试集前 20 块 × 512 token[[30]](https://arxiv.org/abs/1609.07843)，KLD 和 top-1 都是对 bf16 算的。
 
@@ -205,21 +205,21 @@ k-quants 的 PR 只给了结论：Q4_K_M 对一半的 attention.wv 和 feed_forw
 
 ![attn_v 和 ffn_down 每 MiB 换回的 KLD 是输出层的 12 倍](assets/07-quantization/fig-05.svg)
 
-## 5.2 按每 MiB 的回报排序
+### 5.2 按每 MiB 的回报排序
 
 把 KLD 的变化除以体积的变化：attn_v、ffn_down 的升级是 0.075 / 14.5 ≈ 0.0052 每 MiB，输出层的升级是 0.016 / 38 ≈ 0.00043 每 MiB，相差 12 倍。输出层占的地方最大，多给的 bit 回报却最低。内存紧张时的顺序因此很明确：先把输出层降到 Q5_K 或 Q4_K，attn_v 和 ffn_down 的升级留到最后再动。
 
 最后一行是反方向的验证。Q2_K 加 imatrix 后 KLD 0.8463，把输出层从默认升到 Q8_0，多花 36 MiB，KLD 只降到 0.8446。到了 2 bit，误差的大头在 28 层的主体张量上，输出层再精确也救不回来。
 
-## 5.3 校准比配方更值钱
+### 5.3 校准比配方更值钱
 
 第四行是我做完这组实验后最在意的一行：带 imatrix 的 Q4_K_M 把输出层降到 Q4_K，418 MiB，KLD 0.0878，比 456 MiB、不带 imatrix 的原版 0.1138 还低。校准带来的收益比 38 MiB 的配方收益更大，而且它不花一个字节。第 6、7 章拆开看校准到底改了什么。
 
 > 🔑 **本章要点**：attn_v、ffn_down 的升级每 MiB 换回的 KLD 是输出层的 12 倍，压体积先压输出层。这组数字来自 0.6B、输出层占 27% 的模型；7B 以上输出层占比小，省量和影响都会变小，动手前先用 type_mix.py 看自己模型的体积分布。
 
-# 第 6 章 imatrix：校准改了量化里的哪一行
+## 第 6 章 imatrix：校准改了量化里的哪一行
 
-## 6.1 从 OBD、OBS 到一张对角矩阵
+### 6.1 从 OBD、OBS 到一张对角矩阵
 
 量化真正要压低的是这一层输出 W·x 的误差，权重 W 本身的误差只是代理。把一行权重的扰动 Δw 代进去，输出误差的期望是 Δwᵀ E[x xᵀ] Δw，中间那个矩阵就是输入激活的二阶统计，也是逐层重建误差对这一行权重的 Hessian，差一个常数 2。Optimal Brain Damage 只取 Hessian 的对角线来估计删掉一个权重的代价[[31]](https://proceedings.neurips.cc/paper/1989/hash/6c9882bbac1c7093bd25041881277658-Abstract.html)；Optimal Brain Surgeon 用完整的逆 Hessian，删一个权重时顺带补偿其余权重[[32]](https://doi.org/10.1109/ICNN.1993.298572)。
 
@@ -227,7 +227,7 @@ k-quants 的 PR 只给了结论：Q4_K_M 对一半的 attention.wv 和 feed_forw
 
 llama.cpp 的 imatrix 走了最省事的一步，只保留 E[x xᵀ] 的对角线，也就是每个输入通道上激活平方的均值。此时输出误差近似成 Σⱼ E[xⱼ²] Δwⱼ²，量化时把 E[xⱼ²] 当成第 j 列的误差权重即可。PR 作者的说法是，这比常见方法简单得多、小得多，但据他所知仍然能达到最好的量化结果；在他的 32 核机器上，7B 模型收集 50k token 约 10 分钟[[4]](https://github.com/ggml-org/llama.cpp/pull/4861)。
 
-## 6.2 收集：一行累加
+### 6.2 收集：一行累加
 
 收集端在 tools/imatrix/imatrix.cpp 的回调里。调度器每算一个矩阵乘就问一次要不要这份数据，只有 blk. 开头的权重会被收下，少于 16 个 token 的小批次也跳过；收下以后对输入激活逐列累加平方，第 660 行就是全部的统计[[36]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/imatrix/imatrix.cpp)：
 
@@ -241,7 +241,7 @@ acc 除以 counts 就是 E[xⱼ²]。新版默认把它存成 GGUF，每个权�
 
 > 💡 **常见误区**：imatrix 默认不收集 output.weight。README 写明 --process-output 才会收集它和绑定权重时的 token_embd.weight，默认关闭，因为量化这两个张量时通常不用 imatrix 更好[[38]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/imatrix/README.md)。所以带 imatrix 的 Q4_K_M 里，最大的输出层其实没被校准，收益全来自 28 层的主体张量。
 
-## 6.3 使用：误差权重换了一个公式
+### 6.3 使用：误差权重换了一个公式
 
 imatrix 进入量化的地方在 ggml-quants.c 的 quantize_row_q4_K_impl[[39]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-quants.c)。第 1580 行先按整个超级块算 sigma2 = 2 × Σx² / 256，然后每个 32 权重的子块在搜索最优 scale 和 min 之前，给每个权重分配一个误差权重：
 
@@ -259,9 +259,9 @@ if (quant_weights) {
 
 > 🔑 **本章要点**：imatrix 是只保留对角线的二阶统计：收集端一行累加 E[x²]，使用端一行改误差权重。块格式和文件大小不变，变的只是每个块里 scale、min 和量化值的取法。
 
-# 第 7 章：imatrix 实测与校准数据
+## 第 7 章：imatrix 实测与校准数据
 
-## 7.1 生成一份 imatrix
+### 7.1 生成一份 imatrix
 
 quant.sh 里 imatrix 那一步是一条命令：100 块 × 512 token 的 wikitext-2 训练集，约 50k token，和 PR 作者用的量级一样。4 核机器上 7.4 秒一轮，总共约 3 分钟，输出的 imatrix.gguf 只有 2.3 MiB。
 
@@ -273,7 +273,7 @@ llama-quantize --imatrix imatrix.gguf qwen3-0.6b-bf16.gguf qi-Q4_K_M.gguf Q4_K_M
 
 --show-statistics 会打印 imatrix 文件里每个张量的统计量，适合检查校准是否覆盖了所有层[[38]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/imatrix/README.md)。量化时 llama-quantize 会打印 loaded N importance matrix entries，并把 quantize.imatrix.file、quantize.imatrix.dataset、quantize.imatrix.entries_count、quantize.imatrix.chunks_count 四个键写进输出文件的元数据，拿到别人的 GGUF 时，看这几个键就知道它是不是带 imatrix、用什么数据校准的。
 
-## 7.2 误差没少，只是换了地方
+### 7.2 误差没少，只是换了地方
 
 dequant.py 加上 --imatrix 参数，会同时算两种误差：普通相对误差，和每列按 E[x²] 加权的相对误差。拿第 13 层 attn_q 的前 16 行对比：
 
@@ -286,15 +286,15 @@ dequant.py 加上 --imatrix 参数，会同时算两种误差：普通相对误�
 
 imatrix 版本的普通误差反而略高，RMSE 也略高；模型真正看到的误差，即乘上激活之后的误差，降了 28%。不带 imatrix 时加权误差比普通误差高，说明激活大的那些列恰好被量化得更差；带了以后顺序反过来。整模型上 KLD 从 0.1138 降到 0.0722，top-1 一致率从 82.9% 升到 85.7%。量化是一个分配误差的问题，imatrix 决定误差往哪里放。
 
-## 7.3 校准数据选什么
+### 7.3 校准数据选什么
 
 我这里用 wikitext 训练集校准、wikitext 测试集评测，同一个来源，结果偏乐观。Unsloth 的文档专门提醒过这一点：用维基百科校准再拿基于维基百科的集合评测，会过拟合评测集；他们的校准集超过 1.5M token，来源多样，按 agentic 编程、对话和多语言整理过，KLD 只在和校准集完全不同的数据上测。文档还指出，指令模型有自己的聊天模板，只用纯文本校准对它们效果不好[[40]](https://docs.unsloth.ai/basics/unsloth-dynamic-2.0-ggufs)。
 
 自己量化给业务用时，我的做法是三条：校准集用真实业务里的提示词和回答，套上和线上一样的聊天模板。评测集和校准集不重叠。换了校准集以后，重跑一遍第 8 章的 KLD，用数字确认它确实更好。校准只花几分钟，换一份数据重做一遍的成本很低。
 
-# 第 8 章：用 KLD 验收
+## 第 8 章：用 KLD 验收
 
-## 8.1 两步测量
+### 8.1 两步测量
 
 llama-perplexity 有两步式的 KLD 模式[[5]](https://github.com/ggml-org/llama.cpp/pull/5076)[[41]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/perplexity/README.md)：先用原始精度模型跑一遍，把每个位置的完整 log-prob 存进文件；再用量化模型跑同样的文本，逐位置算 KL(p_base ‖ p_quant) = Σ p_base log(p_base / p_quant)[[42]](https://doi.org/10.1214/aoms/1177729694)。同一次运行还会输出 top-1 一致率、Δp 的 RMS 和分位数、ln(PPL) 的相关系数和 ln(PPL(Q)/PPL(base))[[43]](https://github.com/ggml-org/llama.cpp/pull/6936)。
 
@@ -311,13 +311,13 @@ llama-bench -m q-Q4_K_M.gguf -p 512 -n 128 -t 4 -r 5 -o jsonl
 
 base 文件为什么这么大可以从源码算出来。perplexity.cpp 只统计每个窗口的后一半位置，512 的窗口统计 255 个，20 块共 5100 个位置；每个位置存一整行 uint16 的 log-prob，Qwen3 词表 151936，补齐后每行 151940 项[[44]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/perplexity/perplexity.cpp)。5100 × 151940 × 2 字节约 1.55 GB。第 230 行还会跳过 log p_base 小于 −16 的词，它们在原模型里几乎不可能出现，计入只会放大舍入噪声。
 
-## 8.2 单看 PPL 的局限性
+### 8.2 单看 PPL 的局限性
 
 PPL 是正确答案 token 的平均负对数似然。量化误差有时让正确答案的概率升高，有时降低，取平均会互相抵消；而且 PPL 只看正确 token 那一个位置，不管整个分布被扭成了什么样。Dutta 等人在 NeurIPS 2024 的论文里系统地展示了这一点：压缩后的模型在基准上准确率几乎不变，答案却有相当比例从对翻错、从错翻对，他们建议用 KLD 和翻转率评估压缩模型[[6]](https://arxiv.org/abs/2407.09141)。
 
 我的数据里有一个现成的反例。Q4_K_M --pure 的 PPL 是 27.68，Q4_0 是 26.27，只看 PPL 应该选 Q4_0；KLD 却是 0.2051 对 0.2138，top-1 一致率 77.3% 对 76.5%，--pure 离原模型更近，而且体积还小 39 MiB。PPL 只看正确 token 那一个概率，--pure 在这一个位置上损失更多，在整个分布上却偏得更少，PPL 就这样把结论读反了。
 
-## 8.3 读一份 KLD 日志
+### 8.3 读一份 KLD 日志
 
 拿带 imatrix 的 Q4_K_M 为例，日志末尾的几行这样读：
 
@@ -334,9 +334,9 @@ ln 比值的 ± 怎么换算成显著性、为什么 bf16 跟自己比也有 +0.
 
 > 🔑 **本章要点**：验收用两步式 KLD：bf16 存一次 base，每个量化文件对着它跑。主看 Mean KLD 和 top-1，再看 99.9% 分位的长尾；PPL 会被平均和抵消读反，只当旁证。
 
-# 第 9 章：全表与帕累托前沿
+## 第 9 章：全表与帕累托前沿
 
-## 9.1 15 个变体
+### 9.1 15 个变体
 
 Qwen3-0.6B，wikitext-2 测试集前 20 块 × 512 token，bf16 在同一批 token 上 PPL 23.08。基准是 bf16，它保留 fp32 的 8 位指数，只把尾数截到 7 位，转换 GGUF 时不丢动态范围[[45]](https://arxiv.org/abs/1905.12322)。速度是三轮的中位数，pp512 和 tg128，4 线程，第 10 章再解释怎么读。
 
@@ -360,7 +360,7 @@ Qwen3-0.6B，wikitext-2 测试集前 20 块 × 512 token，bf16 在同一批 tok
 
 表里的 BPW 是整个文件的平均值，包含升级过的输出层和 attn_v、ffn_down，所以 Q4_K_M 是 5.09，Q2_K 是 3.63，都比块格式本身的 4.5 和 2.625 高。比较文件时用这一列，比较块格式时用第 2、3 章的表。
 
-## 9.2 帕累托前沿
+### 9.2 帕累托前沿
 
 把体积和 KLD 画在一起，取没有别的变体比它更小且 KLD 更低的点，得到帕累托前沿：Q8_0、Q6_K、Q5_K_M、Q4_K_M+imatrix、IQ4_XS+imatrix、Q3_K_M+imatrix、IQ3_XXS+imatrix、IQ2_M+imatrix。collect_results.py --pareto 直接打印这条线。
 
@@ -368,7 +368,7 @@ Qwen3-0.6B，wikitext-2 测试集前 20 块 × 512 token，bf16 在同一批 tok
 
 Q4_K_M 以下，不带 imatrix 的变体全部掉出前沿。Q4_0 比 Q4_K_M+imatrix 只小 14 MiB，KLD 是它的 3 倍；Q2_K 不带 imatrix 的 PPL 是 291，几乎不可用，带上以后是 45.5。所有 4 bit 及以下的文件，第一件事是找带 imatrix 的版本。
 
-## 9.3 4 bit 附近曲线开始变陡
+### 9.3 4 bit 附近曲线开始变陡
 
 - Q8_0 的 KLD 是 0.0026，top-1 一致率 97%，对绝大多数用途和原模型分不出来，体积减半。
 - Q6_K 到 Q5_K_M 再到 Q4_K_M，每降一档 KLD 大约翻倍到三倍，曲线在 4 bit 附近开始变陡。
@@ -380,9 +380,9 @@ Q4_K_M 以下，不带 imatrix 的变体全部掉出前沿。Q4_0 比 Q4_K_M+ima
 
 > 🔑 **本章要点**：前沿在 Q5_K_M 以下全是带 imatrix 的点。挑文件按体积预算在前沿上找，比较时用文件的平均 BPW，不用块格式的 BPW。阈值随模型变，换模型重测。
 
-# 第 10 章：速度和选型
+## 第 10 章：速度和选型
 
-## 10.1 哪些速度差异是真的
+### 10.1 哪些速度差异是真的
 
 速度列要谨慎读。我前后跑了三轮，每轮 llama-bench -r 5，取中位数。同一个 Q4_K_M 三轮的 tg 落在 62 到 88 t/s，最大最小差 40%；而表里大部分变体之间的 tg 差异不到 15%。云主机上邻居负载、频率和页缓存都会变，单轮数字不能比较，要报多轮和波动[[47]](https://doi.org/10.1145/2807591.2807644)[[48]](https://doi.org/10.1145/2491894.2464160)。测量方法和怎么判断差异显著见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)。
 
@@ -394,7 +394,7 @@ Q4_K_M 以下，不带 imatrix 的变体全部掉出前沿。Q4_0 比 Q4_K_M+ima
 2. **IQ3_XXS 和 IQ2_M 的 tg 慢于同体积的 Q2_K**：三轮 49.8 至 59.3，Q2_K 带不带 imatrix 都在 78.0 至 89.2。i-quants 每 8 个权重要查一次码本、解一次符号，第 3 章的那段内层循环在 CPU 上不便宜。
 3. **Q2_K 的 pp 最低**：三轮 294 至 328，比所有其他变体的三轮最低值都低，包括 bf16。这台机器支持 AVX512，Q2_K 是走了 repack 的，pp 仍然最低。prefill 是算力受限的，文件小帮不上忙；我的理解是 Q2_K 每个块的解包和点积步骤多，拖慢了 GEMM。
 
-## 10.2 repack 和码本在 CPU 上的代价
+### 10.2 repack 和码本在 CPU 上的代价
 
 CPU 后端在加载时会把部分类型重排成交错布局，走专门的 GEMM 和 GEMV 内核[[51]](https://github.com/ggml-org/llama.cpp/pull/10446)。repack.cpp 里 x86 能用的只有几种：Q4_0、Q4_K、IQ4_NL 要求 AVX2，Q2_K 要求 AVX512；Q5_K、Q6_K、Q8_0 的重排只在 ARM 和 RISC-V 上有，IQ4_XS 和 IQ2、IQ3 系列都没有[[52]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/repack.cpp)。llama-bench 有 --repack 0|1 开关，可以在同一台机器上对比开关前后[[53]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/llama-bench/llama-bench.cpp)。
 
@@ -402,7 +402,7 @@ CPU 后端在加载时会把部分类型重排成交错布局，走专门的 GEM
 
 换一台机器，结论可能反过来。IQ2_XXS 的 PR 在 7B 上测过：Ryzen 5975WX 的 CPU 上 tg 是 24.3 t/s，Q4_0 是 15.4。RTX 4080 上是 155 对 130，M2 Max 上是 54 对 63.5[[11]](https://github.com/ggml-org/llama.cpp/pull/4773)。我的理解是，7B 的权重有几 GiB，CPU 和 CUDA 上少读的字节占了主导，码本反而更快；0.6B 只有几百 MiB，解码开销就露出来了。M2 Max 上 IQ2_XXS 比 Q4_0 慢，说明这个平衡点随硬件变。苹果芯片上不同类型的速度可以对照社区的 M 系列测速表[[54]](https://github.com/ggml-org/llama.cpp/discussions/4167)。部署机器不同，就在部署机器上重测。
 
-## 10.3 按内存预算选
+### 10.3 按内存预算选
 
 把前面的数据浓缩成一条选择路径：先确定内存预算占原始 bf16 体积的比例，再在预算内挑前沿上 KLD 最低的点；所有 4 bit 及以下的文件优先找带 imatrix 的版本。
 
@@ -423,9 +423,9 @@ CPU 后端在加载时会把部分类型重排成交错布局，走专门的 GEM
 > - 在部署机器上用 llama-bench -r 5 跑三轮，三轮区间重叠的差异当噪声处理。
 > - 记下 llama.cpp 提交号，量化格式、配方规则和内核都会随版本变化。
 
-# 第 11 章：排障清单与练习
+## 第 11 章：排障清单与练习
 
-## 11.1 症状和处理
+### 11.1 症状和处理
 
 | 现象 | 根因 | 处理 |
 |-|-|-|
@@ -439,7 +439,7 @@ CPU 后端在加载时会把部分类型重排成交错布局，走专门的 GEM
 
 本篇只动权重。激活和 KV cache 的离群值是另一件事：QuaRot 用 Hadamard 旋转把激活里的离群值摊平，让权重、激活和 KV cache 都能压到 4 bit[[55]](https://arxiv.org/abs/2404.00456)；llama.cpp 2026 年合入的激活旋转把同样的思路用在 KV cache 量化上[[56]](https://github.com/ggml-org/llama.cpp/pull/21038)。KV cache 量化前后 KLD 的实测在 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)。
 
-## 11.2 练习
+### 11.2 练习
 
 ```bash
 cd zero-to-llama/07-quantization
@@ -467,7 +467,7 @@ LLAMA_BIN=~/llama.cpp/build/bin ./measure.sh MODEL-bf16.gguf wiki.test.raw
 
 - [ ] 给自己的内存预算写一份选型结论：前沿上的哪个点，KLD 多少，tg 多少，带三轮区间。
 
-## 11.3 选量化先看 KLD 再看体积
+### 11.3 选量化先看 KLD 再看体积
 
 一个量化文件由三层选择决定。块格式定 BPW 和单个张量的误差，k-quants 是两级均匀量化，i-quants 是码本和非均匀电平。配方定误差落在哪些张量上，Q4_K_M 把输出层和一半的 attn_v、ffn_down 升到 Q6_K，其中 attn_v、ffn_down 的升级每 MiB 最值钱。校准定误差落在哪些通道上，imatrix 只改误差权重这一行，不花一个字节，KLD 降 37%。
 
@@ -475,7 +475,7 @@ LLAMA_BIN=~/llama.cpp/build/bin ./measure.sh MODEL-bf16.gguf wiki.test.raw
 
 **延伸阅读**：Maarten Grootendorst 的 [A Visual Guide to Quantization](https://newsletter.maartengrootendorst.com/p/a-visual-guide-to-quantization)（2024 年 7 月）用示意图讲对称和非对称量化、离群值裁剪、GPTQ、GGUF 的分块量化和 BitNet，适合在读本篇的账本之前先建立直觉。它不讲推理引擎里的 kernel 选择和 KV cache 量化，这两块以本篇为准。
 
-# 参考文献
+## 参考文献
 
 按正文首次引用顺序编号，资料截至 2026 年 10 月初。
 

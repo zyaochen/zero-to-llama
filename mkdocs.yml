@@ -73,8 +73,12 @@ markdown_extensions:
       block_syntax: [dollar, square]
 
 extra:
-  katex: false
+  katex: true
   repo_prefix: "book"
+  nav_stages:
+    上手: 上手
+    内部: 内部
+    实战: 实战
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/zyaochen

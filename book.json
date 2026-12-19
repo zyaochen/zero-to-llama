@@ -1,0 +1,13 @@
+{
+  "title": "从 0 开始 llama.cpp",
+  "repo": "zero-to-llama",
+  "github_user": "zyaochen",
+  "author": "陈子瑶",
+  "description": "按章拆 llama.cpp：GGUF / GGML 结构、内存与带宽预测器、量化对照、CPU 调优与投机解码",
+  "prefix": "LCPP",
+  "index_stage": "索引",
+  "stages": ["上手", "内部", "实战"],
+  "min_cjk": 6500,
+  "banned_phrases": [],
+  "require_colab": true
+}

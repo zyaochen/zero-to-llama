@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """test_hybrid_ledger.py：双模型混合架构账本的回归测试，只用标准库。
 
 固定四类已核实常量，防止改公式时静默漂移：
@@ -154,8 +153,8 @@ def test_manifest_all_file_bytes_positive_and_unique_publishers():
 
 def test_stack_and_budget_24g_27b():
     # bartowski Q4_K_M + 32k q8 KV + 单槽 + mmproj 必须在 24 GiB 内
-    rows, total, notes = hl.stack(MAN, 'qwen3.8-27b', 'bartowski', 'Q4_K_M', 32768,
-                                  'q8_0', n_seq=1, mtp=0, mmproj=True)
+    _rows, total, notes = hl.stack(MAN, 'qwen3.8-27b', 'bartowski', 'Q4_K_M', 32768,
+                                   'q8_0', n_seq=1, mtp=0, mmproj=True)
     assert total <= hl.budget(24)
     # 单槽 unified：整池 = 每槽，32k 已 256 对齐
     assert notes['ctx_padded_total'] == 32768 and notes['ctx_per_seq'] == 32768
@@ -335,4 +334,4 @@ if __name__ == '__main__':
     for fn in fns:
         fn()
         print('ok', fn.__name__)
-    print('%d passed' % len(fns))
+    print(f'{len(fns)} passed')
