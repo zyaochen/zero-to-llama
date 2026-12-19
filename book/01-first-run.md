@@ -6,20 +6,20 @@
 >
 > **代码**：[zero-to-llama/01-first-run](../01-first-run)。预测器和日志解析器只依赖 Python 标准库，不装 llama.cpp 也能跑；仓库里带一份录好的 -v 日志当测试夹具。基线是主干 0ec4027，模型是 Qwen3-0.6B Q4_K_M GGUF，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **编译完先看 system_info 那一行。**默认 GGML_NATIVE=ON 按本机指令集编译，日志里的 AVX512、AVX512_VNNI、REPACK 决定哪些量化类型能走快路径。预编译包和 Docker 镜像关掉 NATIVE，编出 14 个 x86 变体，运行时按 CPU 特性打分挑一个，我这台 EPYC 选中 zen4[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/build.md)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/CMakeLists.txt)[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/arch/x86/cpu-feats.cpp)。
-- **常驻内存 = 权重 + KV cache + 计算缓冲，三项都能事先算。**Q4_K_M、4096 上下文，预测器给出权重 251.36 + 204.75 MiB（后者进 CPU_REPACK）、KV 448 MiB、计算缓冲 312.77 MiB，-v 日志是 251、204.75、448、312.77，偏差在 0.4 MiB 以内[[4]](https://arxiv.org/abs/2211.05102)[[5]](https://github.com/ggml-org/llama.cpp/pull/15860)。
-- **计算缓冲里最大的一块是 logits。**Qwen3 词表 151936，n_ubatch 512，logits 就是 151936 × 512 × 4 B = 296.75 MiB，占计算缓冲的 95%。小模型、大词表时这一项比 mmap 里的权重还大，内存紧先把 -ub 降到 128。
+- **编译完先看 system_info 那一行**。默认 GGML_NATIVE=ON 按本机指令集编译，日志里的 AVX512、AVX512_VNNI、REPACK 决定哪些量化类型能走快路径。预编译包和 Docker 镜像关掉 NATIVE，编出 14 个 x86 变体，运行时按 CPU 特性打分挑一个，我这台 EPYC 选中 zen4[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/build.md)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/CMakeLists.txt)[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/arch/x86/cpu-feats.cpp)。
+- **常驻内存 = 权重 + KV cache + 计算缓冲，三项都能事先算**。Q4_K_M、4096 上下文，预测器给出权重 251.36 + 204.75 MiB（后者进 CPU_REPACK）、KV 448 MiB、计算缓冲 312.77 MiB，-v 日志是 251、204.75、448、312.77，偏差在 0.4 MiB 以内[[4]](https://arxiv.org/abs/2211.05102)[[5]](https://github.com/ggml-org/llama.cpp/pull/15860)。
+- **计算缓冲里最大的一块是 logits**。Qwen3 词表 151936，n_ubatch 512，logits 就是 151936 × 512 × 4 B = 296.75 MiB，占计算缓冲的 95%。小模型、大词表时这一项比 mmap 里的权重还大，内存紧先把 -ub 降到 128。
 - **-c 0 时 KV 是权重的十倍。**-c 0 取训练长度 40960，KV 从 448 MiB 涨到 4480 MiB，合计从 1217 MiB 涨到 5279 MiB；不写 -c 时 -fit 会按可用内存往下压，最低到 4096，所以同一条命令换台机器上下文就变了[[6]](https://github.com/ggml-org/llama.cpp/pull/16653)。
-- **采样默认值有三项来自 GGUF。**Qwen3 的 GGUF 带 general.sampling.top_k 20、top_p 0.95、temp 0.6，覆盖内置的 40、0.95、0.8；只有 min_p 0.05 是内置值。跨引擎对比输出必须把采样参数写全[[7]](https://github.com/ggml-org/llama.cpp/pull/17120)。
-- **单次运行的速度只看量级。**同一条命令空闲时 72 到 91 t/s，后台满载时 1.46 t/s；同组两次差 5% 到 11%。内存数字和负载无关可以直接用，测速交给 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md) 的 llama-bench[[8]](https://doi.org/10.1145/2807591.2807644)。
+- **采样默认值有三项来自 GGUF**。Qwen3 的 GGUF 带 general.sampling.top_k 20、top_p 0.95、temp 0.6，覆盖内置的 40、0.95、0.8；只有 min_p 0.05 是内置值。跨引擎对比输出必须把采样参数写全[[7]](https://github.com/ggml-org/llama.cpp/pull/17120)。
+- **单次运行的速度只看量级**。同一条命令空闲时 72 到 91 t/s，后台满载时 1.46 t/s；同组两次差 5% 到 11%。内存数字和负载无关可以直接用，测速交给 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md) 的 llama-bench[[8]](https://doi.org/10.1145/2807591.2807644)。
 
 ![从 safetensors 到第一个 token 要过两段](assets/01-first-run/fig-01.svg)
 
 **📎 与系列其他文档的分工**：本篇只讲单机 CPU 的第一次运行。账本推广到 GPU、MoE 和任意架构见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)，测速方法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)，GGUF 内部结构见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)，后端和编译选项的全貌见 [LCPP-06｜内部｜后端与编译：CPU 变体、BLAS、repack 和 GPU 架构](./06-backends-build.md)，量化类型的选择见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)，采样链逐个拆开见 [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md)，CPU 线程和 repack 的调优见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)。路线和全部章节见 [LCPP-00｜索引｜从 0 开始 llama.cpp：路线、章节与练习](./README.md)。
 
-# 第 1 章 · 问题：跑起来了，然后呢
+# 第 1 章 问题：跑起来了，然后呢
 
 ## 1.1 跑起来以后冒出的疑问
 
@@ -45,7 +45,7 @@ llama.cpp 的上手已经简化到一条命令：装好以后 llama-cli -hf 加�
 
 > 🔑 **本章要点**：第一次运行的目标是能预测、能对账，跑起来只是第一步。每一个对不上的数字都记下来，它们是后面调参时最常见的坑。
 
-# 第 2 章 · 编译
+# 第 2 章：编译
 
 ## 2.1 最小编译
 
@@ -82,7 +82,7 @@ GGML_NATIVE=ON 时，CPU 后端的 CMakeLists 直接给编译器加 -march=nativ
 
 > 💡 **常见误区**：Docker 里编译时，GGML_NATIVE 按的是构建机的 CPU。构建机有 AVX512、运行机没有，会直接报非法指令；反过来不报错，只是慢。官方镜像早就改成 GGML_NATIVE=OFF 加多变体[[14]](https://github.com/ggml-org/llama.cpp/pull/10368)[[15]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/docker.md)，自己写 Dockerfile 时也要这样做。
 
-# 第 3 章 · CPU 变体与 system_info
+# 第 3 章：CPU 变体与 system_info
 
 ## 3.1 读 system_info
 
@@ -116,7 +116,7 @@ system_info 开头的 n_threads = 4 是缺省值。common 在 x86 Linux 上用 c
 
 > 🔑 **本章要点**：先看 system_info 确认指令集和 REPACK，再看 /proc/cpuinfo 确认 CPU 本来支持什么，两者对不上就是编译方式的问题。多变体构建按得分挑库，权重是 2 的幂，最高分就是指令集最全的那个。
 
-# 第 4 章 · GGUF 与加载方式
+# 第 4 章：GGUF 与加载方式
 
 ## 4.1 拿到 GGUF 的三条路
 
@@ -138,7 +138,7 @@ mmap 也有代价。Crotty 等人分析数据库系统时指出，mmap 把换页
 
 > 🔑 **本章要点**：GGUF 把元数据和张量放在一个文件里，张量按页对齐可以直接 mmap。缺省的 load_mode auto 走 mmap，权重页按需读入，这是第 11 章 RSS 比账本低的根源。
 
-# 第 5 章 · 转换与量化
+# 第 5 章：转换与量化
 
 ## 5.1 实测模型 Qwen3-0.6B
 
@@ -177,7 +177,7 @@ use_more_bits 的条件是：层号小于 n/8，或者不小于 7n/8，或者层
 
 > 🔑 **本章要点**：转换只改格式不改精度，bf16 进 bf16 出；量化时 Q4_K_M 按 use_more_bits 给 14 层的 attn_v、ffn_down 和 output 升到 q6_K，所以 5.09 BPW 高于名义的 4.5。
 
-# 第 6 章 · 第一次生成与采样
+# 第 6 章：第一次生成与采样
 
 ## 6.1 用哪个命令
 
@@ -219,7 +219,7 @@ top-k 截断来自故事生成的工作[[47]](https://arxiv.org/abs/1805.04833)�
 
 > 💡 **常见误区**：跨引擎、跨版本对比输出时，必须显式写全采样参数和种子。同一个模型，一份 GGUF 带了 general.sampling.\*，另一份没带，缺省行为就不一样。这和别的推理引擎默认读 generation_config.json 是同一类问题，llama.cpp 把推荐值存进了 GGUF。
 
-# 第 7 章 · 读懂加载日志
+# 第 7 章：读懂加载日志
 
 ## 7.1 一次加载经过的阶段
 
@@ -259,7 +259,7 @@ q6_K、q5_K 的重排只有 ARM 的 NEON 路径，在 x86 上不重排；f32 也
 
 > 🔑 **本章要点**：一次加载分八个阶段，每段有固定前缀；fit 预演会把 load_tensors 和 sched_reserve 各打一遍，对账取最后一次。权重被拆成 204.75 MiB 的 CPU_REPACK 和 251.36 MiB 的 mmap，规则是 x86 上 AVX2 加 q4_K 加行数整除 8，token_embd 例外。
 
-# 第 8 章 · KV cache：context 列
+# 第 8 章 KV cache：context 列
 
 ## 8.1 公式和 448 MiB
 
@@ -287,7 +287,7 @@ KV 缓冲分配好以后会整块清零。注释写得直白：填充出来的�
 
 另一个省 KV 的办法是量化它。-ctk q8_0 -ctv q8_0 时每 32 个元素存 34 字节，KV 从 448 MiB 降到 238 MiB，合计从 1217 MiB 降到 1007 MiB。有一个前提：V 量化要求 Flash Attention 打开，FA 关着时 llama-context.cpp 会直接报错退出。质量损失要用 KLD 量，留给 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)；这里只说内存账怎么算。
 
-# 第 9 章 · 计算缓冲：compute 列
+# 第 9 章 计算缓冲：compute 列
 
 ## 9.1 按最坏情况预留
 
@@ -321,7 +321,7 @@ memory breakdown 表是 2025 年加的，退出时按设备和三列打印，正
 
 > 🔑 **本章要点**：KV 只和形状有关，每 token 112 KiB，槽位补到 256 的倍数；计算缓冲按最坏情况预留，95% 是 logits。两项都能用一行公式算出来，和日志的偏差为 0。
 
-# 第 10 章 · -fit 在背后做了什么
+# 第 10 章：-fit 在背后做了什么
 
 ## 10.1 先假加载，再压上下文和层数
 
@@ -350,7 +350,7 @@ common_fit_params: fitting params to free memory took 1.17 seconds
 
 > 💡 **常见误区**：不写 -c 时 n_ctx 缺省为 0，也就是训练长度，-fit 再按可用内存往下压。同一条不带 -c 的命令，在 64 GB 机器上可能拿到 40960 上下文，在 4 GB 机器上只有 4096。上线永远显式写 -c。
 
-# 第 11 章 · 速度、RSS 和排障
+# 第 11 章：速度、RSS 和排障
 
 ## 11.1 单次运行的速度只看量级
 

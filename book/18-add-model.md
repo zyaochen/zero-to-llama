@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/18-add-model](../18-add-model)。本篇不启动 llama-server，也不启动任何监听端口的程序。参考输出来自 HF transformers 的 f32 前向，待测输出来自自己写的 dump_logits，它通过 libllama 的 eval 回调取出每层出口；坏模型由 inject.py 原位改 GGUF 的字节生成，用完即删。基线是主干 0ec4027，模型是 Qwen3-0.6B（HF 权重和 bf16、Q8_0、Q4_K_M GGUF），机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **接一个架构要改三层代码。**Python 转换器登记 HF 类名并改张量名，llama-arch.cpp 登记架构名和张量表，src/models 下写计算图。Qwen3 在 Qwen2 的基础上只多了 q_norm、k_norm 两个张量，去掉了 QKV 的 bias，转换类对普通 Qwen3 只有四行[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/development/HOWTO-add-model.md)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/conversion/qwen.py)[[3]](https://arxiv.org/abs/2505.09388)。
-- **bf16 GGUF 比 HF 自己的 bf16 更接近 f32 参考。**212 个位置的平均 KLD 是 5.5e-5 对 7.8e-4，top-1 一致率 99.5% 对 95.8%。llama.cpp 的权重是 bf16，残差流和累加留在 f32[[4]](https://arxiv.org/abs/1905.12322)[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/ggml-cpu.c)。
-- **位置 0 是最便宜的指纹。**因果注意力在位置 0 只有一个 key，softmax 恒等于 1，q、k 和 RoPE 错成什么样都不影响输出。qk-permute、rope theta 写错、q_norm 全 1 三种错，位置 0 的 logits 和基线逐位相同；norm 和 FFN 的错在位置 0 就炸[[6]](https://arxiv.org/abs/2104.09864)[[7]](https://arxiv.org/abs/2203.16634)。
-- **逐层余弦直接给出层号。**只坏第 14 层的 GGUF，第 13 层出口和 HF 的最差余弦还有 0.99938，第 14 层掉到 0.418。logits 只能告诉你错了，逐层对拍能告诉你错在哪[[8]](https://github.com/ggml-org/llama.cpp/tree/0ec4027/examples/eval-callback)。
+- **接一个架构要改三层代码**。Python 转换器登记 HF 类名并改张量名，llama-arch.cpp 登记架构名和张量表，src/models 下写计算图。Qwen3 在 Qwen2 的基础上只多了 q_norm、k_norm 两个张量，去掉了 QKV 的 bias，转换类对普通 Qwen3 只有四行[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/development/HOWTO-add-model.md)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/conversion/qwen.py)[[3]](https://arxiv.org/abs/2505.09388)。
+- **bf16 GGUF 比 HF 自己的 bf16 更接近 f32 参考**。212 个位置的平均 KLD 是 5.5e-5 对 7.8e-4，top-1 一致率 99.5% 对 95.8%。llama.cpp 的权重是 bf16，残差流和累加留在 f32[[4]](https://arxiv.org/abs/1905.12322)[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/ggml-cpu.c)。
+- **位置 0 是最便宜的指纹**。因果注意力在位置 0 只有一个 key，softmax 恒等于 1，q、k 和 RoPE 错成什么样都不影响输出。qk-permute、rope theta 写错、q_norm 全 1 三种错，位置 0 的 logits 和基线逐位相同；norm 和 FFN 的错在位置 0 就炸[[6]](https://arxiv.org/abs/2104.09864)[[7]](https://arxiv.org/abs/2203.16634)。
+- **逐层余弦直接给出层号**。只坏第 14 层的 GGUF，第 13 层出口和 HF 的最差余弦还有 0.99938，第 14 层掉到 0.418。logits 只能告诉你错了，逐层对拍能告诉你错在哪[[8]](https://github.com/ggml-org/llama.cpp/tree/0ec4027/examples/eval-callback)。
 - **官方短提示口径会放过整层的错。**“Hello, my name is”只比最后一个位置：只坏一层判 good，theta 写错判 acceptable，top-10 还几乎全对；放到 212 个位置上，top-1 只剩 52.8% 和 74.1%[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/examples/model-conversion/scripts/utils/check-nmse.py)[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/examples/model-conversion/scripts/causal/compare-logits.py)。
-- **量化后最大误差在位置 0，根子是超大激活。**位置 0 通道 35 从第 2 层起是 6544，最后一层要被削到 1451；Q8_0 只削到 2317，位置 0 余弦从 0.99999 掉到 0.959。llama-perplexity 的 KLD 只统计窗口后一半，看不到这里[[11]](https://arxiv.org/abs/2402.17762)[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/perplexity/perplexity.cpp)。
-- **pre-tokenizer 选错不报错。**把 tokenizer.ggml.pre 改成 deepseek-llm，25 条样本错 10 条，模型照样加载照样生成；拼成 gpt2 反而加载就失败。转换器写的 qwen2 也错 1 条，因为 BPE 路径不做 NFC[[13]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-vocab.cpp)[[14]](https://unicode.org/reports/tr15/)。
+- **量化后最大误差在位置 0，根子是超大激活**。位置 0 通道 35 从第 2 层起是 6544，最后一层要被削到 1451；Q8_0 只削到 2317，位置 0 余弦从 0.99999 掉到 0.959。llama-perplexity 的 KLD 只统计窗口后一半，看不到这里[[11]](https://arxiv.org/abs/2402.17762)[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/perplexity/perplexity.cpp)。
+- **pre-tokenizer 选错不报错**。把 tokenizer.ggml.pre 改成 deepseek-llm，25 条样本错 10 条，模型照样加载照样生成；拼成 gpt2 反而加载就失败。转换器写的 qwen2 也错 1 条，因为 BPE 路径不做 NFC[[13]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-vocab.cpp)[[14]](https://unicode.org/reports/tr15/)。
 
 **📎 与系列其他文档的分工**：GGUF 的文件结构见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)，ggml 计算图和 eval 回调见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)，后端和 test-backend-ops 见 [LCPP-06｜内部｜后端与编译：CPU 变体、BLAS、repack 和 GPU 架构](./06-backends-build.md)，KLD 和噪声的测量方法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)，量化类型见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。这篇只讲接入一个新架构时要改什么、怎么证明改对了；改完怎么写测试、怎么提 PR 放在 LCPP-19。
 
-# 第 1 章 · 接一个架构要改哪三层
+# 第 1 章：接一个架构要改哪三层
 
 ## 1.1 三层各管什么
 
@@ -49,11 +49,11 @@ class Qwen3Model(Qwen2Model):
 
 新架构很少从零写。Qwen2、Qwen2.5 到 Qwen3 一脉相承，Qwen3 技术报告列出的结构改动只有两处：去掉 Qwen2 的 QKV bias，加上 QK-Norm[[24]](https://arxiv.org/abs/2407.10671)[[25]](https://arxiv.org/abs/2412.15115)[[3]](https://arxiv.org/abs/2505.09388)。所以接入时我先回答一个问题：和哪个已支持的架构最像，差在哪几个张量、哪几个算子。差得少就继承父类，转换器只覆盖差异；差得多再新写。社区讨论区里汇总过很多次接入经验，结论也是先找最近的亲戚[[26]](https://github.com/ggml-org/llama.cpp/discussions/2948)。
 
-**📎 展开阅读：**HOWTO 的技巧一节有两条和转换相关。常量变换尽量在转换时折进权重，Gemma 3 把 norm 里的 1 加 w 在转换时加好，图里只做普通的 RMSNorm；张量重排也放进 modify_tensors[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/development/HOWTO-add-model.md)[[27]](https://arxiv.org/abs/2403.08295)。例外是常数缩放 weight 乘 scale：缩放在概念上作用于激活，折进权重会改变权重的取值范围，量化更差，应该单独写一个元数据键在图里乘。RoPE 的变体尽量用 ggml_rope_ext 表达：Kimi-K2.5 的视觉 RoPE 靠转换时重排权重复用二维 RoPE[[28]](https://github.com/ggml-org/llama.cpp/pull/19170)，Gemma 4 的比例 RoPE 把最后几维的 rope_freqs 设成极大值让它们不转[[29]](https://github.com/ggml-org/llama.cpp/pull/21309)。
+**📎 展开阅读**：HOWTO 的技巧一节有两条和转换相关。常量变换尽量在转换时折进权重，Gemma 3 把 norm 里的 1 加 w 在转换时加好，图里只做普通的 RMSNorm；张量重排也放进 modify_tensors[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/development/HOWTO-add-model.md)[[27]](https://arxiv.org/abs/2403.08295)。例外是常数缩放 weight 乘 scale：缩放在概念上作用于激活，折进权重会改变权重的取值范围，量化更差，应该单独写一个元数据键在图里乘。RoPE 的变体尽量用 ggml_rope_ext 表达：Kimi-K2.5 的视觉 RoPE 靠转换时重排权重复用二维 RoPE[[28]](https://github.com/ggml-org/llama.cpp/pull/19170)，Gemma 4 的比例 RoPE 把最后几维的 rope_freqs 设成极大值让它们不转[[29]](https://github.com/ggml-org/llama.cpp/pull/21309)。
 
 > 🔑 **本章要点**：三层代码各管一件事：转换器管名字和数据，架构表管名字和形状，计算图管算子。先找最像的已有架构，只写差异；架构名在第一个 PR 里定死。
 
-# 第 2 章 · 把 Qwen3 转成 GGUF
+# 第 2 章：把 Qwen3 转成 GGUF
 
 ## 2.1 一次转换的日志
 
@@ -81,7 +81,7 @@ set_vocab 最容易出问题的地方是 pre-tokenizer。转换器用一段固�
 
 > 🔑 **本章要点**：转换先跑 --dry-run 看张量清单；形状按 ggml 顺序反着写；pre-tokenizer 靠哈希识别，查不到就停。本机一次 bf16 转换 38.6 秒、1509 MiB。
 
-# 第 3 章 · Qwen3 的计算图
+# 第 3 章：Qwen3 的计算图
 
 ## 3.1 一层里有什么
 
@@ -103,11 +103,11 @@ RoPE 把 Q、K 的维度两两配对，按位置转一个角度[[6]](https://arx
 
 test_add_model.py 用 8 维小向量验证了这层关系：对 permute 过的向量做 NORM 旋转，等于先做 NEOX 旋转再 permute。反过来，把 LLaMA 式重排过的权重交给 NEOX 架构，位置 0 的打分不变，其余位置全错。从别的转换类复制代码时，最容易把这个 permute 一起带过来。
 
-**📎 展开阅读：**图写完后最先跑 test-llama-archs。它用随机权重造一个小模型，在 CPU 和每个后端上各算一遍比 NMSE，再存盘、读回、重算一次，最后测混合批[[44]](https://github.com/ggml-org/llama.cpp/pull/19802)[[20]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tests/test-llama-archs.cpp)。本机只有 CPU，-a qwen3 一项 0.5 秒跑完，NMSE 0.00e+00，混合批 1.92e-08。它只证明各后端彼此一致、存取不丢东西，证明不了和 HF 一致；第 4 章往后的对拍补的就是这一块。2026 年 9 月起可以用 -b 只测指定后端[[45]](https://github.com/ggml-org/llama.cpp/pull/27372)。
+**📎 展开阅读**：图写完后最先跑 test-llama-archs。它用随机权重造一个小模型，在 CPU 和每个后端上各算一遍比 NMSE，再存盘、读回、重算一次，最后测混合批[[44]](https://github.com/ggml-org/llama.cpp/pull/19802)[[20]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tests/test-llama-archs.cpp)。本机只有 CPU，-a qwen3 一项 0.5 秒跑完，NMSE 0.00e+00，混合批 1.92e-08。它只证明各后端彼此一致、存取不丢东西，证明不了和 HF 一致；第 4 章往后的对拍补的就是这一块。2026 年 9 月起可以用 -b 只测指定后端[[45]](https://github.com/ggml-org/llama.cpp/pull/27372)。
 
 > 🔑 **本章要点**：Qwen3 一层是 RMSNorm、GQA 注意力、SwiGLU 加两条残差，比 Qwen2 多了 RoPE 之前的 q_norm、k_norm。RoPE 布局选 NEOX，权重不重排；每个中间张量都用 cb 命名。test-llama-archs 只证明后端之间一致。
 
-# 第 4 章 · 对拍工具：拿什么和什么比
+# 第 4 章 对拍工具：拿什么和什么比
 
 ## 4.1 两边各吐出什么
 
@@ -135,11 +135,11 @@ python3 compare.py ref18/f32 out18/bf16 --layers --tag bf16 --json logs/compare.
 
 KL 散度衡量的是用待测分布去近似参考分布时多花的信息量，参考在前[[47]](https://doi.org/10.1214/aoms/1177729694)。llama.cpp 的 llama-perplexity 也能算 KLD，加 --kl-divergence 就行，量化组一直用它评估新类型[[48]](https://github.com/ggml-org/llama.cpp/pull/5076)。但它只统计每个窗口的后一半位置，源码里写的是 first 等于 n_ctx 的一半，前一半只当上下文[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/perplexity/perplexity.cpp)。评估量化时这样做合理，前面的位置上下文太短，噪声大；查转换错误时它会把位置 0 整个漏掉，所以我自己写了 compare.py，全部位置都算。
 
-**📎 展开阅读：**为什么不直接比 logits 的 max_abs。logits 整体平移一个常数，softmax 不变，KLD 也不变，max_abs 却会很大；反过来 max_abs 小也可能在低概率的长尾上错得很多。我把 KLD 当主指标，max_abs 和 pos0 当辅助，top-1 和 first_flip 用来回答会不会影响生成。
+**📎 展开阅读**：为什么不直接比 logits 的 max_abs。logits 整体平移一个常数，softmax 不变，KLD 也不变，max_abs 却会很大；反过来 max_abs 小也可能在低概率的长尾上错得很多。我把 KLD 当主指标，max_abs 和 pos0 当辅助，top-1 和 first_flip 用来回答会不会影响生成。
 
 > 🔑 **本章要点**：参考用 HF f32，待测用 libllama 的 eval 回调直接取张量，两边喂同一串 token id。主指标是全位置 KLD，pos0 和逐层余弦用来定位；llama-perplexity 的 KLD 只看窗口后一半，查转换错不够用。
 
-# 第 5 章 · 基线：先证明转换没错
+# 第 5 章 基线：先证明转换没错
 
 ## 5.1 几种合法 GGUF 和 HF f32 比
 
@@ -161,7 +161,7 @@ Q8_0 的平均 KLD 4.9e-3，top-1 96.2%；Q4_K_M 是 0.200 和 78.8%。这两个
 
 > 🔑 **本章要点**：先用合法文件定噪声底：bf16 GGUF 对 HF f32 的 KLD 是 5.5e-5，比 HF 自己的 bf16 还小一个量级。参考必须是 f32。量化后的最大误差集中在位置 0，0.99 的逐层阈值只适用于无损转换。
 
-# 第 6 章 · 六种错的指纹
+# 第 6 章：六种错的指纹
 
 ## 6.1 注入了哪些错
 
@@ -192,7 +192,7 @@ eps 改成 1e-5 的平均 KLD 是 9.1e-5，top-1 99.5%，和基线的 5.5e-5 处
 
 > 🔑 **本章要点**：位置 0 的注意力只看自己，Q、K 和 RoPE 的错在这里完全不显形。位置 0 和基线一样，查 RoPE 和 q、k。位置 0 就错，查 norm、FFN 和映射。越远越错，查 theta 和 rope 缩放元数据。eps 一类的小错要靠核对元数据。
 
-# 第 7 章 · 逐层对拍和位置 0
+# 第 7 章：逐层对拍和位置 0
 
 ## 7.1 第一个坏层
 
@@ -222,11 +222,11 @@ pos0.py 把位置 0 和其余位置分开算余弦。第 2 到 26 层，Q8_0 和
 
 我的推断是误差主要来自带着超大值的激活被 8 位分块量化那一步：一块里有一个特别大的数，缩放因子跟着它走，同块其余元素的有效位数就不够了。LLM.int8 记录过同样的现象，固定维度上的离群激活让按向量的 8 位量化失效[[52]](https://arxiv.org/abs/2208.07339)；后来的工作把这类离群值追到“什么都不做”的注意力头上，和注意力汇聚是同一来源[[53]](https://arxiv.org/abs/2306.12929)。
 
-**📎 展开阅读：**这条推断还没有用实验单独验证，要验证可以只把最后一层的 ffn_down 留成 bf16 再量化，看位置 0 的误差是否消失。对接入新模型的实际意义有两点：量化后先单独看位置 0 的 KLD；llama-perplexity 的 KLD 不统计窗口前一半，看到的数字会比全位置的平均好看。
+**📎 展开阅读**：这条推断还没有用实验单独验证，要验证可以只把最后一层的 ffn_down 留成 bf16 再量化，看位置 0 的误差是否消失。对接入新模型的实际意义有两点：量化后先单独看位置 0 的 KLD；llama-perplexity 的 KLD 不统计窗口前一半，看到的数字会比全位置的平均好看。
 
 > 🔑 **本章要点**：逐层对拍给出第一个坏层，只坏第 14 层就在第 14 层断崖。bf16 基线的大 max_abs 来自位置 0 通道 35 的超大激活，相对误差没变。量化后最后一层削不掉这个超大值，位置 0 的余弦掉到 0.959 和 0.455，这就是最大 KLD 在位置 0 的原因。
 
-# 第 8 章 · 官方口径只比最后一个位置
+# 第 8 章：官方口径只比最后一个位置
 
 ## 8.1 model-conversion 的流程
 
@@ -259,7 +259,7 @@ dump_logits -m qwen3-bf16.gguf -i ref18/f32/tokens.bin -o out18/bf16 -t 4
 
 > 🔑 **本章要点**：官方 model-conversion 流程用 5 个 token 的提示、只比最后一个位置。整体性的错能抓到；只坏一层判 good 并返回 PASS，theta 写错判 acceptable。过了官方口径，还要做全位置对拍和逐层余弦。
 
-# 第 9 章 · 分词：选错了也不报错
+# 第 9 章 分词：选错了也不报错
 
 ## 9.1 pre-tokenizer 管什么
 
@@ -287,7 +287,7 @@ qwen2 和 llama3 共同错的那条是“é combining acute”，é 写成 e 加
 
 > 🔑 **本章要点**：pre-tokenizer 选成另一个存在的名字，加载和生成都不报错，deepseek-llm 在 25 条里错 10 条；拼错名字反而加载失败。BPE 路径不做 NFC，组合字符会多切一个 token。分词要用转换出的 GGUF 和 HF 逐条比 id。
 
-# 第 10 章 · 验证顺序和清单
+# 第 10 章：验证顺序和清单
 
 ## 10.1 从便宜到贵
 

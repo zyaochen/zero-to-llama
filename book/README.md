@@ -8,14 +8,14 @@
 >
 > **代码**：[zero-to-llama](../README.md)，每章一个目录。脚本只依赖 Python 标准库，没有 GPU 也能做完大部分练习。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **llama.cpp 的核心竞争力是“哪里都能跑”。**同一份 GGUF 文件，在 x86 和 ARM 的 CPU、苹果 Metal、NVIDIA CUDA、AMD HIP、Vulkan、SYCL、昇腾 CANN 上都能直接加载，后端列表在主干 README 里有 17 项[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/README.md)。在一张 H100 上拼高并发吞吐，它比不过 vLLM 和 SGLang。在单用户、低并发、显存不够、甚至没有 GPU 的场景里，它几乎是唯一的成熟选择。
-- **单用户 decode 是读权重的速度问题。**每生成一个 token，要把全部激活参数从内存读一遍，算力几乎闲着。我在 4 核 EPYC 上实测 Qwen3-0.6B：prompt 处理随线程数近似线性增长（1 线程 137 t/s，4 线程 480 t/s），生成速度到 3 线程就饱和在 75 t/s 左右。这是 Roofline 模型里典型的带宽受限区[[2]](https://doi.org/10.1145/1498765.1498785)[[3]](https://arxiv.org/abs/2402.16363)，全系列的调参都从这里出发。
-- **量化选多小，要用 KLD 量，不要只看 PPL。**同一个 Q4_K_M，加 imatrix 后 KLD 从 0.114 降到 0.072，top-1 一致率从 82.9% 升到 85.7%，文件大小不变。Q2_K 不加 imatrix 时 PPL 从 23.1 飙到 291，基本不可用。llama.cpp 自己的 perplexity 工具就能算 KLD，这是我认为整个工具链里最被低估的功能[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/perplexity/README.md)[[5]](https://arxiv.org/abs/2407.09141)。
-- **启动日志是一份内存账单，先预测再启动。**权重、KV cache 和计算缓冲三项加起来就是常驻内存。我写的预测器在 Qwen3-0.6B Q4_K_M、4096 上下文下预测权重 251.4 MiB、KV 448 MiB、计算缓冲 312.8 MiB、CPU_REPACK 204.8 MiB，和 -v 日志的偏差都在 0.2% 以内。会算这本账，-ngl、-c、-ot、-fit 这些参数就不再靠试。
-- **“常识”要在自己的机器上重测。**我在这台没有 GPU 的机器上测到：4096 深度下打开 Flash Attention 反而让生成变慢，KV 量化成 q8_0 后生成速度掉一半，默认开启的权重 repack 在这台 AVX512 机器上让 Q4_K_M 的 prompt 处理慢了约 25%（539 对 390 t/s），生成速度不变。网上的调参建议大多来自 GPU，换到 CPU 上未必成立。每条结论我都给出复现命令和方差。
-- **出口是能读懂主干的新改动。**llama.cpp 主干几乎每天都有新提交，参数和默认值隔几周就会变。学完的标准是：拿到一个新 PR，能说清它改了哪一层（GGUF、ggml 算子、后端、llama 模型图、common 参数、server），能用 llama-bench 和 perplexity 给出可复现的对比[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/CONTRIBUTING.md)。
+- **llama.cpp 的核心竞争力是“哪里都能跑”**。同一份 GGUF 文件，在 x86 和 ARM 的 CPU、苹果 Metal、NVIDIA CUDA、AMD HIP、Vulkan、SYCL、昇腾 CANN 上都能直接加载，后端列表在主干 README 里有 17 项[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/README.md)。在一张 H100 上拼高并发吞吐，它比不过 vLLM 和 SGLang。在单用户、低并发、显存不够、甚至没有 GPU 的场景里，它几乎是唯一的成熟选择。
+- **单用户 decode 是读权重的速度问题**。每生成一个 token，要把全部激活参数从内存读一遍，算力几乎闲着。我在 4 核 EPYC 上实测 Qwen3-0.6B：prompt 处理随线程数近似线性增长（1 线程 137 t/s，4 线程 480 t/s），生成速度到 3 线程就饱和在 75 t/s 左右。这是 Roofline 模型里典型的带宽受限区[[2]](https://doi.org/10.1145/1498765.1498785)[[3]](https://arxiv.org/abs/2402.16363)，全系列的调参都从这里出发。
+- **量化选多小，要用 KLD 量，不要只看 PPL**。同一个 Q4_K_M，加 imatrix 后 KLD 从 0.114 降到 0.072，top-1 一致率从 82.9% 升到 85.7%，文件大小不变。Q2_K 不加 imatrix 时 PPL 从 23.1 飙到 291，基本不可用。llama.cpp 自己的 perplexity 工具就能算 KLD，这是我认为整个工具链里最被低估的功能[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/perplexity/README.md)[[5]](https://arxiv.org/abs/2407.09141)。
+- **启动日志是一份内存账单，先预测再启动**。权重、KV cache 和计算缓冲三项加起来就是常驻内存。我写的预测器在 Qwen3-0.6B Q4_K_M、4096 上下文下预测权重 251.4 MiB、KV 448 MiB、计算缓冲 312.8 MiB、CPU_REPACK 204.8 MiB，和 -v 日志的偏差都在 0.2% 以内。会算这本账，-ngl、-c、-ot、-fit 这些参数就不再靠试。
+- **“常识”要在自己的机器上重测**。我在这台没有 GPU 的机器上测到：4096 深度下打开 Flash Attention 反而让生成变慢，KV 量化成 q8_0 后生成速度掉一半，默认开启的权重 repack 在这台 AVX512 机器上让 Q4_K_M 的 prompt 处理慢了约 25%（539 对 390 t/s），生成速度不变。网上的调参建议大多来自 GPU，换到 CPU 上未必成立。每条结论我都给出复现命令和方差。
+- **出口是能读懂主干的新改动**。llama.cpp 主干几乎每天都有新提交，参数和默认值隔几周就会变。学完的标准是：拿到一个新 PR，能说清它改了哪一层（GGUF、ggml 算子、后端、llama 模型图、common 参数、server），能用 llama-bench 和 perplexity 给出可复现的对比[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/CONTRIBUTING.md)。
 
 ![四级加两篇实战，账本和测量排在最前](assets/00-index/fig-01.svg)
 
@@ -23,7 +23,7 @@
 
 ---
 
-# 第 1 章 · 这套系列怎么组织
+# 第 1 章：这套系列怎么组织
 
 ## 1.1 四级路线
 
@@ -77,7 +77,7 @@ llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量�
 
 ---
 
-# 第 2 章 · 二十三章清单
+# 第 2 章：二十三章清单
 
 ## 2.1 L1 跑起来
 
@@ -129,7 +129,7 @@ llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量�
 
 ---
 
-# 第 3 章 · 三条读法
+# 第 3 章：三条读法
 
 二十二章全读完要两个月以上。我建议按场景挑一条主线，其余章节需要时再查；主线读完，再到 20、21 或 22 篇看这些机制在一台具体机器上怎么组合。
 
@@ -155,7 +155,7 @@ llama.cpp 仓库其实是三层东西叠在一起。最底下是 ggml：张量�
 
 ---
 
-# 第 4 章 · 起步前的准备
+# 第 4 章：起步前的准备
 
 ## 4.1 前置知识
 
@@ -193,7 +193,7 @@ python3 parse_load_log.py sample_load.log
 
 ---
 
-# 第 5 章 · 学习节奏、验收和下一步
+# 第 5 章：学习节奏、验收和下一步
 
 ## 5.1 节奏
 

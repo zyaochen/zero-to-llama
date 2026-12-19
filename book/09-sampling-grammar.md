@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/09-sampling-grammar](../09-sampling-grammar)。samp_bench.c 直接调 libllama，在最后一个位置的 logits 上测 14 种采样器配置的耗时和候选数，也能带 GBNF 生成；samp_sim.py 按源码规则用 numpy 重算截断结果；render_tmpl.py 用 jinja2 渲染 GGUF 里的聊天模板；collect_rep.py 统计重复；exp09.sh 跑六组实验；test_samp.py 是 11 个不需要模型的回归用例。基线是主干 0ec4027，模型是 Qwen3-0.6B，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **缺省链真正起作用的只有四步。**top_k 40、top_p 0.95、min_p 0.05、temp 0.8，penalties、dry、typical、xtc、top-nσ 在缺省参数下都是空操作。The capital of France is 的分布上，候选从 151936 降到 40、27、5[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.h)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/sampling.cpp)。
-- **top_k 是缺省链便宜的原因。**整条链 87 微秒，去掉 top_k 变成 9006 微秒，因为 top_p 要对 15 万个 token 排序；单独的 typical 要 10557 微秒[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-sampler.cpp)。
-- **温度放在截断后面，结果数和温度无关。**挪到前面以后，T 2.0 时 top_p 单独会留下 69341 个候选，占词表的 46%；min_p 只留 81 个，top-nσ 在任何温度下都是 6 个[[4]](https://arxiv.org/abs/2407.01082)[[5]](https://arxiv.org/abs/2411.07641)。
-- **不写参数就用 GGUF 里的。**Qwen3-0.6B 的 GGUF 带 top_k 20、temp 0.6，用户写的参数优先；--temp 0 时链尾自动换成 greedy[[6]](https://github.com/ggml-org/llama.cpp/pull/17120)[[7]](https://huggingface.co/Qwen/Qwen3-0.6B)。
-- **三种惩罚都能压住 greedy 的打转。**不惩罚时重复 4-gram 占 78.6%，repeat 1.1、presence 1.5、DRY 0.8 分别压到 5.1%、12.7%、6.1%[[8]](https://arxiv.org/abs/1909.05858)[[9]](https://github.com/oobabooga/textgen/pull/5677)。
-- **JSON 语法缺省先采样后检查。**5 个种子的拒绝率 4.8% 到 10.5%，每 token 平均约 1.9 毫秒；先套语法每步扫全词表，约 19.6 毫秒[[10]](https://github.com/ggml-org/llama.cpp/pull/1773)[[11]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-grammar.cpp)。
-- **--reasoning off 在 llama-completion 里不生效。**completion 缺省不走 jinja 模板，组装模板输入时也不传 enable_thinking，加不加都是 15 个 token[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/completion/completion.cpp)[[13]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/arg.cpp)。
+- **缺省链真正起作用的只有四步**。top_k 40、top_p 0.95、min_p 0.05、temp 0.8，penalties、dry、typical、xtc、top-nσ 在缺省参数下都是空操作。The capital of France is 的分布上，候选从 151936 降到 40、27、5[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.h)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/sampling.cpp)。
+- **top_k 是缺省链便宜的原因**。整条链 87 微秒，去掉 top_k 变成 9006 微秒，因为 top_p 要对 15 万个 token 排序；单独的 typical 要 10557 微秒[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-sampler.cpp)。
+- **温度放在截断后面，结果数和温度无关**。挪到前面以后，T 2.0 时 top_p 单独会留下 69341 个候选，占词表的 46%；min_p 只留 81 个，top-nσ 在任何温度下都是 6 个[[4]](https://arxiv.org/abs/2407.01082)[[5]](https://arxiv.org/abs/2411.07641)。
+- **不写参数就用 GGUF 里的**。Qwen3-0.6B 的 GGUF 带 top_k 20、temp 0.6，用户写的参数优先；--temp 0 时链尾自动换成 greedy[[6]](https://github.com/ggml-org/llama.cpp/pull/17120)[[7]](https://huggingface.co/Qwen/Qwen3-0.6B)。
+- **三种惩罚都能压住 greedy 的打转**。不惩罚时重复 4-gram 占 78.6%，repeat 1.1、presence 1.5、DRY 0.8 分别压到 5.1%、12.7%、6.1%[[8]](https://arxiv.org/abs/1909.05858)[[9]](https://github.com/oobabooga/textgen/pull/5677)。
+- **JSON 语法缺省先采样后检查**。5 个种子的拒绝率 4.8% 到 10.5%，每 token 平均约 1.9 毫秒；先套语法每步扫全词表，约 19.6 毫秒[[10]](https://github.com/ggml-org/llama.cpp/pull/1773)[[11]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-grammar.cpp)。
+- **--reasoning off 在 llama-completion 里不生效**。completion 缺省不走 jinja 模板，组装模板输入时也不传 enable_thinking，加不加都是 15 个 token[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/completion/completion.cpp)[[13]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/arg.cpp)。
 
 **📎 与系列其他文档的分工**：本篇只讲 logits 之后的事。解码的带宽模型见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；微秒级计时和 KLD 的测法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；chat_template 和 general.sampling.\* 在 GGUF 里的位置见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)；计算图和调度见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)；后端怎么选见 [LCPP-06｜内部｜后端与编译：CPU 变体、BLAS、repack 和 GPU 架构](./06-backends-build.md)；量化类型见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)；KV 和上下文见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)。线程数和 CPU 调优放在 LCPP-10，投机解码的草稿采样放在 LCPP-13，server 的请求参数和工具调用接口放在 LCPP-14。
 
-# 第 1 章 · 从 logits 到 token：采样链
+# 第 1 章 从 logits 到 token：采样链
 
 ## 1.1 采样器是一条链
 
@@ -42,7 +42,7 @@ common 这一层负责按参数建链。缺省顺序写在 common.h：penalties�
 
 > 🔑 **本章要点**：采样器是一条链，common 按 common.h 的顺序建链。缺省参数下只有 top_k、top_p、min_p 和 temp 在干活，fact 提示词上候选从 151936 降到 40、27、5，划线的主要是 min_p。日志里带问号的采样器是空操作。
 
-# 第 2 章 · 截断采样器
+# 第 2 章：截断采样器
 
 ## 2.1 四种截断规则
 
@@ -60,7 +60,7 @@ samp_bench 对同一份 logits 每个配置跑 200 次取平均，数字包含�
 
 缺省链只要 87 微秒，因为 top_k 排在 top_p 前面，后面的采样器只处理 40 个候选。用 --top-k 0 关掉它，链的耗时变成 9006 微秒，和单独的 top_p 一样。Qwen3 模型卡建议 top_k 20，正好也保住了这个速度。dist 自己要 1196 微秒，因为它对全部候选做 softmax 和累加，链里排在 top_k 之后时只算 40 个。
 
-**📎 展开阅读：**源码里 top_p 有一个优化：候选超过 1024 个时先部分排序前 256 个，累加够了就停，不够再扩大。所以 top_p 在尖的分布上会快一些，在平的分布上要排更多。拿 9 毫秒和 15 毫秒的前向比，关掉 top_k 以后采样能占到一步的一半以上。
+**📎 展开阅读**：源码里 top_p 有一个优化：候选超过 1024 个时先部分排序前 256 个，累加够了就停，不够再扩大。所以 top_p 在尖的分布上会快一些，在平的分布上要排更多。拿 9 毫秒和 15 毫秒的前向比，关掉 top_k 以后采样能占到一步的一半以上。
 
 ## 2.3 分布形状决定留下多少
 
@@ -72,7 +72,7 @@ samp_bench 对同一份 logits 每个配置跑 200 次取平均，数字包含�
 
 > 🔑 **本章要点**：top_k 便宜，top_p 和 typical 要排序，贵两个数量级；缺省链靠 top_k 把后面的计算量压到 40 个。按累积概率截断在平的分布上会放进几百个长尾 token，min_p 和 top-nσ 相对最高者截断，只留几个。
 
-# 第 3 章 · 温度放在哪
+# 第 3 章：温度放在哪
 
 ## 3.1 温度做了什么
 
@@ -94,7 +94,7 @@ samp_bench 对同一份 logits 每个配置跑 200 次取平均，数字包含�
 
 > 🔑 **本章要点**：缺省链里温度在最后，截断结果和温度无关，温度只改留下几个的比例。温度挪到前面，高温下 top_p 会放进几万个候选，min_p 只放几十个，top-nσ 不受温度影响。
 
-# 第 4 章 · 缺省参数从哪来
+# 第 4 章：缺省参数从哪来
 
 ## 4.1 三层优先级
 
@@ -116,7 +116,7 @@ common 只在两种情况下把链尾换成 greedy：最后一个采样器是 te
 
 > 🔑 **本章要点**：采样参数的优先级是用户、GGUF、common.h。Qwen3 的 GGUF 带 top_k 20、temp 0.6，不写参数就用它们；min_p 不在 generation_config.json 里，仍是 0.05。--temp 0 时链尾自动换成 greedy。
 
-# 第 5 章 · 重复惩罚
+# 第 5 章：重复惩罚
 
 ## 5.1 三种 penalties
 
@@ -148,7 +148,7 @@ XTC 反着来：以 probability 的概率触发，触发时把概率高于 thres
 
 > 🔑 **本章要点**：三种 penalties 和 DRY 都能压住 greedy 的打转，重复 4-gram 从 78.6% 压到 5% 到 13%。penalties 不看上下文，常用词和标点一起被压；DRY 只罚会延长重复的 token，惩罚随长度指数增长，断句符处归零。XTC 用来打破套话，技术类输出不开。
 
-# 第 6 章 · mirostat、动态温度和 adaptive-p
+# 第 6 章：mirostat、动态温度和 adaptive-p
 
 ## 6.1 mirostat
 
@@ -170,7 +170,7 @@ adaptive-p 是 2026 年加入的采样器，目标是让选中 token 的概率�
 
 > 🔑 **本章要点**：mirostat 把平均惊奇度控制在 τ 附近，打开后其他截断采样器都不建。动态温度按熵在一个区间里调温度。adaptive-p 让选中 token 的概率跟踪一个目标值，只有在 --samplers 里列出才生效。这三种缺省都关着。
 
-# 第 7 章 · GBNF 语法约束
+# 第 7 章：GBNF 语法约束
 
 ## 7.1 语法怎么约束采样
 
@@ -188,7 +188,7 @@ common_sampler_sample 有两种用法[[2]](https://github.com/ggml-org/llama.cpp
 
 两种做法的分布是等价的：不合法的 token 在两边都抽不到，合法 token 之间的相对概率不变。但同一个种子输出会不同，因为先采样后检查在被拒绝时多消耗一次随机数。种子 1 先采样得到的是 momo、2 岁、blue，先套语法得到的是带缩进的 Puffa、8 岁、black and white。
 
-**📎 展开阅读：**greedy 时先采样后检查只被拒绝了 1 次，输出 Luna、12 岁、black and white。story 提示词更有意思：先套语法时模型第一步就输出了空对象，1 步结束；先采样后检查走了 36 步才写完。语法只保证格式，挑哪个合法 token 仍然由模型的分布决定，提示词没把字段讲清楚，语法也救不了内容。
+**📎 展开阅读**：greedy 时先采样后检查只被拒绝了 1 次，输出 Luna、12 岁、black and white。story 提示词更有意思：先套语法时模型第一步就输出了空对象，1 步结束；先采样后检查走了 36 步才写完。语法只保证格式，挑哪个合法 token 仍然由模型的分布决定，提示词没把字段讲清楚，语法也救不了内容。
 
 ## 7.3 写语法的坑
 
@@ -198,7 +198,7 @@ grammars/README.md 专门列了性能问题[[30]](https://github.com/ggml-org/ll
 
 > 🔑 **本章要点**：GBNF 在采样时把不合法 token 的 logit 设为负无穷。缺省先采样后检查，只在被拒绝时才对全词表套语法，JSON 实测每 token 约 1.9 毫秒，先套语法约 19.6 毫秒。两种做法分布等价，同种子输出不同。
 
-# 第 8 章 · JSON schema 与 llguidance
+# 第 8 章：JSON schema 与 llguidance
 
 ## 8.1 -j 把 schema 转成 GBNF
 
@@ -222,7 +222,7 @@ Outlines 把正则和 JSON schema 编译成有限状态机，预先算好每个�
 
 > 🔑 **本章要点**：-j 把 JSON schema 转成 GBNF，additionalProperties 缺省按 false，不支持的关键字静默跳过。llguidance 要编 Rust，mask 平均 50 微秒，schema 行为更贴近规范。格式约束会伤推理，推理放在约束外。
 
-# 第 9 章 · 后端采样
+# 第 9 章：后端采样
 
 ## 9.1 把采样放进计算图
 
@@ -242,7 +242,7 @@ common 在两种情况下会自动关掉它并打印警告：带语法约束，�
 
 > 🔑 **本章要点**：-bs 把截断和抽样写成计算图里的算子，只拷回选中的 token。CPU 上采样时间从每 token 约 190 微秒降到 8 微秒，但前向约 16 毫秒，解码速度没变。带语法或思考预算时 common 会自动关掉它。
 
-# 第 10 章 · 聊天模板、思考开关和工具调用
+# 第 10 章：聊天模板、思考开关和工具调用
 
 ## 10.1 模板是 GGUF 里的一段 jinja
 
@@ -276,11 +276,11 @@ Qwen3 还支持软开关：在用户消息里写 /no_think，模型自己学会�
 
 工具调用的输出要合法，靠的还是语法约束，只是改成了惰性语法[[46]](https://github.com/ggml-org/llama.cpp/pull/12034)。模型先自由写，采样器盯着触发词，比如 tool_call 标签或者某个特殊 token，触发以后才启用语法，把后面的参数锁成 JSON；触发词之前的正文不受约束[[41]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/chat.cpp)。preserved_tokens 保证这些标记 token 不会被拆开。
 
-**📎 展开阅读：**惰性语法也解释了第 9 章的限制：语法要逐 token 检查状态，所以开了工具调用的请求用不了后端采样。server 的请求格式、工具调用的端到端示例放在 LCPP-14，这里只讲它和模板、语法的关系。
+**📎 展开阅读**：惰性语法也解释了第 9 章的限制：语法要逐 token 检查状态，所以开了工具调用的请求用不了后端采样。server 的请求格式、工具调用的端到端示例放在 LCPP-14，这里只讲它和模板、语法的关系。
 
 > 🔑 **本章要点**：聊天模板是 GGUF 里的 jinja，completion 缺省不执行它，也不传 enable_thinking，所以 --reasoning off 不生效，关思考用 /no_think。enable_thinking=false 就是在 assistant 后放一个空 think 块。工具调用靠模板识别格式，再用触发词启用的惰性语法锁住参数。
 
-# 第 11 章 · 怎么选与上线清单
+# 第 11 章：怎么选与上线清单
 
 ## 11.1 按场景选
 

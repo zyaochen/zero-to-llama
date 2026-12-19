@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/08-kv-context](../08-kv-context)。kv_ledger.py 按源码规则算 K、V 各占多少字节，读 GGUF 或用预设；exp08.sh 跑 KV 大小、深度测速、KV 量化 KLD 和上下文写满四组实验；test_kv.py 是不需要模型的回归测试。基线是主干 0ec4027，模型是 Qwen3-0.6B，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **KV 的大小可以在启动前算出来。**每个 token 占 层数 × KV 头数 ×（K 头维 + V 头维）× 元素字节。Qwen3-0.6B 是 28 × 8 × 256 × 2 = 112 KiB，4096 个位置 448 MiB，和日志一字节不差[[1]](https://huggingface.co/Qwen/Qwen3-0.6B/blob/main/config.json)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-kv-cache.cpp)。
-- **-c 不写就是训练长度。**Qwen3-0.6B 的 config 写的是 40960，KV 4480 MiB，权重才 462 MiB。显式写 -c 0 还会关掉 --fit 的自动缩小[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/arg.cpp)[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-context.cpp)。
-- **上下文越深越慢。**单线程 f16 KV，深度 8192 时解码从 43.12 降到 6.37 t/s，预填充从 120.47 降到 23.74 t/s。报速度要带深度[[5]](https://github.com/ggml-org/llama.cpp/pull/13096)。
-- **CPU 上的 Flash Attention 只在浅上下文更快。**深度 0 时解码快 24%，深度 8192 时只有关掉时的 37%。原因是 CPU 的 FA 解码路径逐个位置做标量 online softmax[[6]](https://arxiv.org/abs/2205.14135)[[7]](https://arxiv.org/abs/2112.05682)。
-- **KV 量化 K 比 V 敏感。**q8_0 的平均 KLD 0.0018，比 Q8_0 权重还小。K q8_0、V q4_0 是 0.010。K 换成 q4_0 时，PPL 从 23.4 涨到 95[[8]](https://arxiv.org/abs/2402.02750)[[9]](https://arxiv.org/abs/2401.18079)。
-- **Hadamard 旋转缺省打开，把 q8_0 的 KLD 压低到二十分之一。**关掉以后 q8_0 是 0.036，开着是 0.0018。它只在 K、V 量化时生效[[10]](https://github.com/ggml-org/llama.cpp/pull/21038)[[11]](https://arxiv.org/abs/2404.00456)。
-- **省 KV 的大头在 GQA、MLA 和滑动窗口这类结构。**DeepSeek-V3 每 token 68.6 KiB，按 MHA 存要 4880 KiB；Gemma 3 27B 在 128K 上下文是 10.6 GiB，加 --swa-full 是 62 GiB[[12]](https://arxiv.org/abs/2405.04434)[[13]](https://arxiv.org/abs/2503.19786)。
+- **KV 的大小可以在启动前算出来**。每个 token 占 层数 × KV 头数 ×（K 头维 + V 头维）× 元素字节。Qwen3-0.6B 是 28 × 8 × 256 × 2 = 112 KiB，4096 个位置 448 MiB，和日志一字节不差[[1]](https://huggingface.co/Qwen/Qwen3-0.6B/blob/main/config.json)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-kv-cache.cpp)。
+- **-c 不写就是训练长度**。Qwen3-0.6B 的 config 写的是 40960，KV 4480 MiB，权重才 462 MiB。显式写 -c 0 还会关掉 --fit 的自动缩小[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/arg.cpp)[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-context.cpp)。
+- **上下文越深越慢**。单线程 f16 KV，深度 8192 时解码从 43.12 降到 6.37 t/s，预填充从 120.47 降到 23.74 t/s。报速度要带深度[[5]](https://github.com/ggml-org/llama.cpp/pull/13096)。
+- **CPU 上的 Flash Attention 只在浅上下文更快**。深度 0 时解码快 24%，深度 8192 时只有关掉时的 37%。原因是 CPU 的 FA 解码路径逐个位置做标量 online softmax[[6]](https://arxiv.org/abs/2205.14135)[[7]](https://arxiv.org/abs/2112.05682)。
+- **KV 量化 K 比 V 敏感**。q8_0 的平均 KLD 0.0018，比 Q8_0 权重还小。K q8_0、V q4_0 是 0.010。K 换成 q4_0 时，PPL 从 23.4 涨到 95[[8]](https://arxiv.org/abs/2402.02750)[[9]](https://arxiv.org/abs/2401.18079)。
+- **Hadamard 旋转缺省打开，把 q8_0 的 KLD 压低到二十分之一**。关掉以后 q8_0 是 0.036，开着是 0.0018。它只在 K、V 量化时生效[[10]](https://github.com/ggml-org/llama.cpp/pull/21038)[[11]](https://arxiv.org/abs/2404.00456)。
+- **省 KV 的大头在 GQA、MLA 和滑动窗口这类结构**。DeepSeek-V3 每 token 68.6 KiB，按 MHA 存要 4880 KiB；Gemma 3 27B 在 128K 上下文是 10.6 GiB，加 --swa-full 是 62 GiB[[12]](https://arxiv.org/abs/2405.04434)[[13]](https://arxiv.org/abs/2503.19786)。
 
 **📎 与系列其他文档的分工**：本篇只讲 KV cache 和上下文。解码为什么受带宽限制见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；llama-bench 和 KLD 的测法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；n_ctx_train 等元数据在 GGUF 里的位置见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)；compute buffer 怎么规划见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)；后端和编译开关见 [LCPP-06｜内部｜后端与编译：CPU 变体、BLAS、repack 和 GPU 架构](./06-backends-build.md)；权重量化类型的块结构见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。采样和聊天模板放在 LCPP-09，KV 放到 GPU 上的取舍放在 LCPP-11，server 的 slot 和 prompt cache 细节放在 LCPP-14。
 
-# 第 1 章 · KV cache 和它的账本
+# 第 1 章：KV cache 和它的账本
 
 ## 1.1 为什么要缓存 K 和 V
 
@@ -53,7 +53,7 @@ python3 kv_ledger.py --gguf q-Q4_K_M.gguf -c 4096 40960 -t f16 q8_0 q8_0/q4_0
 
 > 🔑 **本章要点**：KV cache 的大小只取决于层数、KV 头数、头维、上下文长度和元素类型，启动前就能算出来。Qwen3-0.6B 每 token 112 KiB，日志和公式一字节不差；kv_ledger.py 可以直接读 GGUF 算。
 
-# 第 2 章 · n_ctx 的缺省值和取整
+# 第 2 章：n_ctx 的缺省值和取整
 
 ## 2.1 -c 不写就是训练长度
 
@@ -75,7 +75,7 @@ KV 张量在创建 context 时一次分配好，不会随对话增长。CPU 上�
 
 > 🔑 **本章要点**：n_ctx 缺省是 GGUF 里的训练长度，显式写 -c 0 还会关掉 --fit 的自动缩小。分配大小向上取整到 256，计算时参与注意力的位置数也按 256 取整，内存一次分配满，计算量随实际用量增长。
 
-# 第 3 章 · 上下文越深越慢
+# 第 3 章：上下文越深越慢
 
 ## 3.1 怎么测深度
 
@@ -97,7 +97,7 @@ f16 KV、FA 关时，解码从深度 0 的 43.12 t/s 降到 2048 的 17.91，再
 
 > 🔑 **本章要点**：深度越大，解码和预填充都越慢。单线程 f16 KV 在深度 8192 时解码只剩深度 0 的 15%，比纯带宽估算还低一半。报速度要写深度，评估部署要按真实上下文分布测。
 
-# 第 4 章 · Flash Attention
+# 第 4 章：Flash Attention
 
 ## 4.1 它省的是什么
 
@@ -123,11 +123,11 @@ ggml-cpu 的 FA 实现有三条路径[[7]](https://arxiv.org/abs/2112.05682)。�
 
 切块路径里每个线程内部用的也是这个逐位置循环。Qwen3-0.6B 的 16 个查询头共享 8 个 KV 头，每个 KV 头被读两遍，每个位置还要算一次 expf。不开 FA 时，KQ 和 KQV 是两次普通矩阵乘，能用上 [LCPP-06｜内部｜后端与编译：CPU 变体、BLAS、repack 和 GPU 架构](./06-backends-build.md) 讲的矩阵乘内核，GQA 共享的 K 只读一遍。上下文浅时 FA 省掉的中间张量占优，深了以后逐位置循环的开销占优。
 
-**📎 展开阅读：**这段逐位置循环的源码注释直接引了 Rabe 和 Staats 的论文。它的好处是不需要任何临时矩阵，量化 K、V 也能逐行反量化接进来，代价是没有把多个查询头或多个位置合起来算。CPU 上长上下文、f16 KV 的部署，我会用 llama-bench -fa 0,1 -d 在目标深度上对照一次再定。
+**📎 展开阅读**：这段逐位置循环的源码注释直接引了 Rabe 和 Staats 的论文。它的好处是不需要任何临时矩阵，量化 K、V 也能逐行反量化接进来，代价是没有把多个查询头或多个位置合起来算。CPU 上长上下文、f16 KV 的部署，我会用 llama-bench -fa 0,1 -d 在目标深度上对照一次再定。
 
 > 🔑 **本章要点**：-fa 缺省 auto，CPU 上总是打开。单线程实测浅上下文 FA 快两成，深度 8192 时解码只有关掉时的 37%，原因是 CPU 的 FA 路径按位置逐个做标量 online softmax。长上下文的 CPU 部署要在目标深度上对照 -fa 0 和 1。
 
-# 第 5 章 · KV 量化和 Hadamard 旋转
+# 第 5 章：KV 量化和 Hadamard 旋转
 
 ## 5.1 -ctk 和 -ctv
 
@@ -175,7 +175,7 @@ V 的误差影响也小一些：V 是被 softmax 权重加权平均的，单个�
 
 > 🔑 **本章要点**：q8_0 KV 的误差比 Q8_0 权重还小，可以放心开；K 降到 q4_0 模型就坏了，要省就只降 V。Hadamard 旋转缺省打开，让 q8_0 的 KLD 小了二十倍。CPU 上量化 KV 只能走逐位置的 FA 路径，深上下文预填充只剩 f16 的四分之一。
 
-# 第 6 章 · MQA、GQA 和 MLA
+# 第 6 章：MQA、GQA 和 MLA
 
 ## 6.1 少存几个 KV 头
 
@@ -199,7 +199,7 @@ MLA 的 V 是 K 的一个视图，K、V 必须同一类型，创建 context 时 
 
 > 🔑 **本章要点**：GQA 按 KV 头数省 KV，公式里代入 KV 头数即可。MLA 只存 576 维的潜向量，DeepSeek-V3 每 token 68.6 KiB，是按 MHA 存的七十分之一；llama.cpp 把它当成单头 MQA 处理，不建 V 张量，K、V 必须同一类型。
 
-# 第 7 章 · 滑动窗口注意力
+# 第 7 章：滑动窗口注意力
 
 ## 7.1 只看最近的 W 个位置
 
@@ -223,7 +223,7 @@ Gemma 3 27B 在 131072 上下文下：62 层里 10 层是全局层，每层每 t
 
 > 🔑 **本章要点**：窗口层的 cache 是 W 乘序列数加 n_ubatch，取整到 256，和上下文长度无关。Gemma 3 27B 在 128K 下 10.6 GiB，加 --swa-full 是 62 GiB。窗口层没法回退，server 靠检查点补救，回退频繁又内存宽裕时才开 --swa-full。
 
-# 第 8 章 · 多个序列共用一份 cache
+# 第 8 章：多个序列共用一份 cache
 
 ## 8.1 -np 和 unified
 
@@ -249,7 +249,7 @@ server 还能把闲置 slot 的 KV 存到主机内存里，下次同样前缀的
 
 > 🔑 **本章要点**：-np 下 KV 总量不变，unified 让单个请求能用到整个池子，非 unified 每个 slot 固定一份。server 缺省 4 个 slot 加 unified。SWA 模型在 unified 下要给每个序列留一个窗口，要按 np 重新算。
 
-# 第 9 章 · 上下文写满以后
+# 第 9 章：上下文写满以后
 
 ## 9.1 缺省是停下
 
@@ -273,11 +273,11 @@ server 的规则多几条：n_keep 为 -1 时保留整个提示词，有 BOS 时
 
 代价在内容上。被丢掉的是对话中间那一半，模型从此看不到它们，输出不会报错，只会悄悄忘掉前文。这次 greedy 解码的 0.6B 模型在 150 个 token 左右就开始原地打转，shift 之后继续打转，它不会让输出变好。聊天应用里我会在应用层截断历史或做摘要，让每次请求都放得下；shift 只留给不在乎前文的流式续写。
 
-**📎 展开阅读：**StreamingLLM 发现，窗口滑走开头几个 token 以后困惑度会突然崩掉，因为模型把大量注意力分数放在最开头的几个位置上，作者叫它注意力汇点；保留开头 4 个 token 再加最近的窗口，就能稳定地一直生成下去[[52]](https://arxiv.org/abs/2309.17453)。n_keep 做的是同一件事，所以 shift 时 n_keep 至少要保住 BOS 和系统提示词。
+**📎 展开阅读**：StreamingLLM 发现，窗口滑走开头几个 token 以后困惑度会突然崩掉，因为模型把大量注意力分数放在最开头的几个位置上，作者叫它注意力汇点；保留开头 4 个 token 再加最近的窗口，就能稳定地一直生成下去[[52]](https://arxiv.org/abs/2309.17453)。n_keep 做的是同一件事，所以 shift 时 n_keep 至少要保住 BOS 和系统提示词。
 
 > 🔑 **本章要点**：写满时缺省停下，server 返回 truncated。打开 --context-shift 后丢掉 n_keep 之后的一半，K 按新位置重新旋转，本机慢了 12%。多模态、M-RoPE 和共享提示词不能 shift。shift 会悄悄丢掉中间的对话，聊天场景应该在应用层截断。
 
-# 第 10 章 · RoPE 和超出训练长度
+# 第 10 章：RoPE 和超出训练长度
 
 ## 10.1 训练长度是一条硬线
 
@@ -313,7 +313,7 @@ Self-Extend 不改模型，把远处的位置按组合并，组内共用一个�
 
 > 🔑 **本章要点**：超出训练长度要改位置编码。YaRN 按频率分段插值，Qwen3 用 --rope-scaling yarn --rope-scale 4 --yarn-orig-ctx 32768 到 128K，但在 2K 上下文时 PPL 也高了 6.8%，只在需要时开；线性缩放没微调过就不能用。能放进去不等于用得上，要在目标长度上测。
 
-# 第 11 章 · 怎么选与上线清单
+# 第 11 章：怎么选与上线清单
 
 ## 11.1 按场景选
 
@@ -347,7 +347,7 @@ GPU 上的选择会变：FA 在 GPU 上有专门的分块内核，KV 量化的�
 
 KV 装下以后，输出的每个 token 怎么从 logits 里挑出来，由采样器、语法约束和聊天模板决定，放在 LCPP-09。KV 放到 GPU 上和 MoE 专家放置在 LCPP-11，server 的 slot、prompt cache 和 --cache-reuse 在 LCPP-14。测速和 KLD 的方法回到 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)。
 
-> 💡 **2026-12 架构前沿对照（MiniMax-M4 MSA2）**：与本章讨论的 GQA、MLA 与常规 YaRN 温度缩放不同，2026 年 12 月发布的 MiniMax-M4（2.74T/66B，1M 上下文）采用 **MSA2 共享 KV 稀疏注意力**：每层 128 个 Q 头共享 1 个 256 维 KV 头，其中前 64 维做 RoPE、后 192 维不旋转且**直接复用为 Value**（避开 VO-RoPE 在低精度下的逆旋转舍入误差），68 层 FP8 下每 token 仅占 `17,408 B`（`17.0 KiB/tok`），16-token 块恰好等于 `4 KiB` NVMe 物理页；并且因为每步稀疏选中的历史 token 恒定为 `128 × 16 = 2,048` 个，YaRN 外推时**省略了注意力温度缩放**[[64]](https://arxiv.org/abs/2612.11484)。截至 2026-12-12，MiniMax-M4 权重尚未发布，llama.cpp 上游也尚未合入 MSA2 / MiniMax-M4 模型架构实现。
+> 💡 **2026-12 架构前沿对照（MiniMax-M4 MSA2）**：与本章讨论的 GQA、MLA 与常规 YaRN 温度缩放不同，2026 年 12 月发布的 MiniMax-M4（2.74T/66B，1M 上下文）采用 **MSA2 共享 KV 稀疏注意力**：每层 128 个 Q 头共享 1 个 256 维 KV 头，其中前 64 维做 RoPE、后 192 维不旋转且**直接复用为 Value**（避开 VO-RoPE 在低精度下的逆旋转舍入误差），68 层 FP8 下每 token 仅占 17,408 B（17.0 KiB/tok），16-token 块恰好等于 4 KiB NVMe 物理页；并且因为每步稀疏选中的历史 token 恒定为 `128 × 16 = 2,048` 个，YaRN 外推时**省略了注意力温度缩放**[[64]](https://arxiv.org/abs/2612.11484)。截至 2026-12-12，MiniMax-M4 权重尚未发布，llama.cpp 上游也尚未合入 MSA2 / MiniMax-M4 模型架构实现。
 
 # 参考文献
 

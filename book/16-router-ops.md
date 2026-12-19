@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/16-router-ops](../16-router-ops)。本篇不启动 llama-server（包括 router 模式），也不启动任何监听端口的程序。内存三项用 llama-fit-params 算，它和 router 的测量子进程走同一套 --fit 代码；加载耗时和进程峰值内存用 llama-completion、llama-mtmd-cli 加载一次就退出来量；预设合并、LRU 卸载和 /metrics 口径按 0ec4027 源码复刻成三个 Python 程序，test_router.py 的用例逐条对过源码分支。本机 4 核 CPU、没有 GPU，GPU 场景里的设备是假设的，只用来走通余量逻辑。基线是主干 0ec4027，模型是 Qwen3-0.6B 的 Q4_0、Q8_0、bf16 和 SmolVLM2-256M，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **models_max 要不小于常用模型数。**三个模型轮询，models_max 2 和 1 一样，12 个请求加载 12 次，共 40.74 秒；设成 3 只加载 3 次[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-models-sched.cpp)。
-- **忙的模型不会被卸。**pick_victim 跳过还有请求在跑的实例，models_max 1 时 B 排在 A 的 30 秒长请求后面，等了 33.3 秒；router 不抢占，也不超时拒绝[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-models-sched.cpp)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-models.h)。
-- **睡眠的模型也占名额。**LOADED、LOADING、SLEEPING 都算在 models_max 里，--sleep-idle-seconds 只释放内存，不腾名额[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-models.h)[[3]](https://github.com/ggml-org/llama.cpp/pull/18228)。
-- **内存余量只管 GPU。**设备内存账跳过主机内存和总量为 0 的设备，纯 CPU 机器上 margin 设成多少都没用，只剩 models_max 一道闸[[4]](https://github.com/ggml-org/llama.cpp/pull/21231)[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/README.md)。
-- **每个模型都钉 -c。**不钉时 --fit 按当时的空闲内存挑上下文，本机不写 -c 直接开到 40960；8 GiB 卡上三个模型轮流来，加载从 3 次变 6 次、卸载 4 次[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/fit.cpp)[[7]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.h)。
-- **mmproj 不进账。**测量子进程不加载 mmproj，SmolVLM2 带上 mmproj 进程内存多 221 MiB，router 看不见，余量里要自己留[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/README.md)[[8]](https://github.com/ggml-org/llama.cpp/pull/28233)。
-- **这个 gauge 的读数不能当吞吐看。**predicted_tokens_seconds 是本次抓取以来完成请求的单请求速度，4 路并发时读 19.1，真实吞吐 68.3 token/s；吞吐用 tokens_predicted_total 的增量除墙钟[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-common.h)[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-task.cpp)。
+- **models_max 要不小于常用模型数**。三个模型轮询，models_max 2 和 1 一样，12 个请求加载 12 次，共 40.74 秒；设成 3 只加载 3 次[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-models-sched.cpp)。
+- **忙的模型不会被卸**。pick_victim 跳过还有请求在跑的实例，models_max 1 时 B 排在 A 的 30 秒长请求后面，等了 33.3 秒；router 不抢占，也不超时拒绝[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-models-sched.cpp)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-models.h)。
+- **睡眠的模型也占名额**。LOADED、LOADING、SLEEPING 都算在 models_max 里，--sleep-idle-seconds 只释放内存，不腾名额[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-models.h)[[3]](https://github.com/ggml-org/llama.cpp/pull/18228)。
+- **内存余量只管 GPU**。设备内存账跳过主机内存和总量为 0 的设备，纯 CPU 机器上 margin 设成多少都没用，只剩 models_max 一道闸[[4]](https://github.com/ggml-org/llama.cpp/pull/21231)[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/README.md)。
+- **每个模型都钉 -c**。不钉时 --fit 按当时的空闲内存挑上下文，本机不写 -c 直接开到 40960；8 GiB 卡上三个模型轮流来，加载从 3 次变 6 次、卸载 4 次[[6]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/fit.cpp)[[7]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.h)。
+- **mmproj 不进账**。测量子进程不加载 mmproj，SmolVLM2 带上 mmproj 进程内存多 221 MiB，router 看不见，余量里要自己留[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/README.md)[[8]](https://github.com/ggml-org/llama.cpp/pull/28233)。
+- **这个 gauge 的读数不能当吞吐看**。predicted_tokens_seconds 是本次抓取以来完成请求的单请求速度，4 路并发时读 19.1，真实吞吐 68.3 token/s；吞吐用 tokens_predicted_total 的增量除墙钟[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-common.h)[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-task.cpp)。
 
 **📎 与系列其他文档的分工**：单个 server 的槽位、批处理和提示缓存见 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)，KV cache 的账本见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)，CPU 线程见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)，量化类型和文件大小见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)，mmproj 和图片 token 见 [LCPP-15｜内部｜多模态：mmproj、图片切块和音频](./15-multimodal.md)。这篇只讲一台机器上挂多个模型以后多出的调度和运维。
 
-# 第 1 章 · 为什么要 router
+# 第 1 章：为什么要 router
 
 ## 1.1 一个进程管路由，每个模型一个子进程
 
@@ -44,7 +44,7 @@ llama.cpp 的 router 选了最朴素的一种：每个模型独占一个进程�
 
 > 🔑 **本章要点**：router 是“多进程加 LRU”，每个模型一个独立进程，不共享推理引擎。常驻的模型越少，切换越频繁，每次切换按秒付加载费；常驻的越多，内存按模型数线性涨。后面每一章都在这两头之间找位置。
 
-# 第 2 章 · 预设和配置优先级
+# 第 2 章：预设和配置优先级
 
 ## 2.1 预设 INI 怎么合并
 
@@ -110,7 +110,7 @@ config.ini 写 ctx-size 8192、命令行不写 -c，KV 896 MiB。再加 LLAMA_AR
 
 > 🔑 **本章要点**：子进程参数看三层：[\*]、模型段、router 命令行，后者赢；系统级再看三层：config.ini、环境变量、命令行，后者赢。示例里 q4 写的 8192 被 router 命令行的 -c 4096 盖掉，拿到 4096。
 
-# 第 3 章 · models_max 和 LRU
+# 第 3 章：models_max 和 LRU
 
 ## 3.1 调度规则
 
@@ -148,7 +148,7 @@ last_used 只在 POST 请求转发时刷新，GET 请求转发不刷新[[12]](ht
 
 > 🔑 **本章要点**：先数常用模型，models_max 设成这个数。少一个，轮询流量下每个请求都要重新加载；A 在跑长请求时，B 只能排队，本例等了 33.3 秒。加载耗时按秒计，Q4_0 冷加载 5.5 秒，热加载 1.6 秒。
 
-# 第 4 章 · 内存余量
+# 第 4 章：内存余量
 
 ## 4.1 测量子进程和设备内存账
 
@@ -187,7 +187,7 @@ min、max、effective 三份各带 n_ctx 和每块设备的 model、context、co
 
 > 🔑 **本章要点**：余量只对 GPU 这类有 total 的设备生效，按外部进程的峰值设。纯 CPU 上 margin 是摆设，常驻数靠 models_max 和自己算账。
 
-# 第 5 章 · --fit 和钉 -c
+# 第 5 章：--fit 和钉 -c
 
 ## 5.1 不写 -c 时 --fit 挑多大
 
@@ -216,11 +216,11 @@ README 里也是这么建议的：加载好的实例开着 --fit 时 effective �
 
 定下来以后用 llama-fit-params 带上这个 -c 和 -np 跑一遍，三项加起来就是这个模型的 min，也就是 router 记账的那个数。多个模型的 min 加起来，加上 margin 和外部进程，不超过显存，models_max 就可以按常用模型数设，不会抖。
 
-**📎 展开阅读：**KV 每 token 多大、GQA 和量化 KV 怎么省，见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)。
+**📎 展开阅读**：KV 每 token 多大、GQA 和量化 KV 怎么省，见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)。
 
 > 🔑 **本章要点**：多模型时每个预设段都写 ctx-size，不让 --fit 按空闲内存挑。本例不钉 -c 加载 6 次、卸载 4 次，钉住后加载 3 次、卸载 0 次。
 
-# 第 6 章 · mmproj 和睡眠
+# 第 6 章：mmproj 和睡眠
 
 ## 6.1 mmproj 不进账
 
@@ -244,11 +244,11 @@ POST /models/load 和 /models/unload 带 model 字段，返回 success[[5]](http
 
 显存很紧的卡上我会关掉自动加载，模型的起停交给外部的编排脚本按时间表做，免得一个误发的请求把别的模型挤掉。监控和探活的请求也要关，第 8 章会讲到 GET 带 ?model= 同样会触发加载。
 
-**📎 展开阅读：**mmproj 怎么加载、图片 token 怎么算，见 [LCPP-15｜内部｜多模态：mmproj、图片切块和音频](./15-multimodal.md)。
+**📎 展开阅读**：mmproj 怎么加载、图片 token 怎么算，见 [LCPP-15｜内部｜多模态：mmproj、图片切块和音频](./15-multimodal.md)。
 
 > 🔑 **本章要点**：多模态模型的余量里要自己加上 mmproj 和 clip 计算缓冲，本例 SmolVLM2 多 221 MiB。睡眠释放内存但不释放名额，唤醒要付一次加载。
 
-# 第 7 章 · 加载耗时和进程内存
+# 第 7 章：加载耗时和进程内存
 
 ## 7.1 冷加载和热加载
 
@@ -274,11 +274,11 @@ vLLM 的 PagedAttention 走的是另一条路，把 KV 切成块按需分配，�
 
 换成 -c 16384，每个模型多 1344 MiB 的 KV，三个加起来超过 8 GiB，就只能设 2，并接受第 3 章那种轮询抖动，或者把冷门的那个换成更小的量化。权重走 mmap，多个子进程加载同一个文件时页缓存是共享的，但 KV 和计算缓冲每个进程各算各的。
 
-**📎 展开阅读：**各量化类型的文件大小和质量损失见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)，线程数怎么设见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)。
+**📎 展开阅读**：各量化类型的文件大小和质量损失见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)，线程数怎么设见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)。
 
 > 🔑 **本章要点**：加载按秒算，冷热能差 3 倍；KV 按 -c 一次占满，Q8_0 每 4096 token 约 448 MiB。算 models_max 时，每个模型按权重加 -c 对应的 KV 加计算缓冲记账。
 
-# 第 8 章 · 监控 /metrics
+# 第 8 章：监控 /metrics
 
 ## 8.1 有哪些指标
 
@@ -315,11 +315,11 @@ router 上 /metrics 走的是 GET 转发，带 ?model= 交给子进程；转发�
 
 睡眠的模型不受影响：转发直接交给睡着的子进程，/metrics 返回入睡前那一刻的快照，不唤醒，也不重置计时[[35]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/tests/unit/test_sleep.py)[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/README.md)。启动时没加 --metrics，/metrics 返回 501[[36]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/tests/unit/test_metrics.py)。我配的告警有三条。requests_deferred 连续几分钟大于 0，说明槽位不够。某个模型的 rate(tokens_predicted_total) 掉到 0 而 requests_processing 不为 0，说明卡住了。同一个模型一小时内被加载多次，说明 models_max 或内存在抖。最后一条要看 router 日志，/metrics 里没有加载次数。
 
-**📎 展开阅读：**requests_deferred 和槽位、-np 的关系见 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)。
+**📎 展开阅读**：requests_deferred 和槽位、-np 的关系见 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)。
 
 > 🔑 **本章要点**：吞吐看计数器增量除墙钟，gauge 只当单请求速度看。4 路并发时 gauge 19.1，真实吞吐 68.3 token/s。router 下每个模型要单独带 ?model= 抓。
 
-# 第 9 章 · 部署
+# 第 9 章：部署
 
 ## 9.1 镜像和健康检查
 
@@ -341,7 +341,7 @@ Kubernetes 把探针分成三种：liveness 失败会重启容器，readiness �
 
 > 🔑 **本章要点**：容器层用 /health，它不校验 key、睡眠时也返回 ok；router 下要按模型探活，探测请求会唤醒模型、刷新 LRU，冷门模型探得稀一点。
 
-# 第 10 章 · 怎么配与上线清单
+# 第 10 章：怎么配与上线清单
 
 ## 10.1 按场景配
 

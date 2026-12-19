@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/13-speculative](../13-speculative)。实验用 llama-bench、llama-completion、llama-speculative-simple、老的 llama-speculative、llama-lookup、llama-lookahead 和拒绝采样的单元测试，全都不监听端口。spec_model.py 实现 Leviathan 等人的期望收益模型，用实测的代价曲线预测加速比；exp13.sh 跑十三组实验，test_spec.py 是 17 个回归用例。机器速度会漂，同一配置前后两次能差 10% 以上，关键对比交替跑 3 轮、按同一轮的两个数算比值。llama-server 的投机、SPEED-Bench、EAGLE-3、MTP、DFlash 和 DSpark 未在本机实测，数字引论文和 PR 作者的报告。基线是主干 0ec4027，模型是 Qwen3-0.6B，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **一轮投机的账是草稿 k 次小前向加目标 1 次 k+1 宽的前向。**换回 1 到 k+1 个 token；温度 0 时逐位比对，输出和不开投机逐字相同[[1]](https://arxiv.org/abs/2211.17192)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/examples/speculative-simple/speculative-simple.cpp)。
-- **CPU 上多喂几个 token 并不白送。**Q8_0 目标一次喂 5 个是喂 1 个的 1.99 倍，喂 17 个是 4.03 倍；论文按 1 倍算，前提是加速器上有闲置算力[[1]](https://arxiv.org/abs/2211.17192)。
-- **先算 c 再谈 α。**草稿和目标单 token 耗时比 c 是 0.86 时，α 0.88 也救不回来；同一个 Q4_0 草稿配 bf16 目标，c 降到 0.29，交替跑的加速比是 1.23 和 1.26 倍。
-- **越往后越猜不中。**k = 16 时 prose 第 4 位的接受率只剩 0.23；p_min 让草稿没把握就停，prose 从 11.2 涨到 24.1 t/s[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/speculative.cpp)。
-- **温度大于 0 时 speculative-simple 只做逐位比对。**同样 temp 0.8、k = 4，拒绝采样把 code 的接受率从 59% 拉到 75%；server 要配 --spec-draft-sampling probabilistic 才走拒绝采样[[4]](https://github.com/ggml-org/llama.cpp/pull/27694)[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/sampling.cpp)。
-- **不要草稿模型的方法只在提示里有原文时赚。**改写任务上 ngram-cache 对零草稿基线同一轮快 1.60 到 1.91 倍；写新代码、新散文时 ngram-simple、map、mod 一次草稿都不出[[6]](https://github.com/ggml-org/llama.cpp/pull/5479)[[7]](https://github.com/ggml-org/llama.cpp/pull/19164)。
-- **MoE 配不够小的草稿照样变慢。**granite 3B-A800M 配 1B-A400M，k = 2 接受率 82%，仍然只有基线的 0.66 倍，账输在验证上[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/speculative.md)。
+- **一轮投机的账是草稿 k 次小前向加目标 1 次 k+1 宽的前向**。换回 1 到 k+1 个 token；温度 0 时逐位比对，输出和不开投机逐字相同[[1]](https://arxiv.org/abs/2211.17192)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/examples/speculative-simple/speculative-simple.cpp)。
+- **CPU 上多喂几个 token 并不白送**。Q8_0 目标一次喂 5 个是喂 1 个的 1.99 倍，喂 17 个是 4.03 倍；论文按 1 倍算，前提是加速器上有闲置算力[[1]](https://arxiv.org/abs/2211.17192)。
+- **先算 c 再谈 α**。草稿和目标单 token 耗时比 c 是 0.86 时，α 0.88 也救不回来；同一个 Q4_0 草稿配 bf16 目标，c 降到 0.29，交替跑的加速比是 1.23 和 1.26 倍。
+- **越往后越猜不中**。k = 16 时 prose 第 4 位的接受率只剩 0.23；p_min 让草稿没把握就停，prose 从 11.2 涨到 24.1 t/s[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/speculative.cpp)。
+- **温度大于 0 时 speculative-simple 只做逐位比对**。同样 temp 0.8、k = 4，拒绝采样把 code 的接受率从 59% 拉到 75%；server 要配 --spec-draft-sampling probabilistic 才走拒绝采样[[4]](https://github.com/ggml-org/llama.cpp/pull/27694)[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/sampling.cpp)。
+- **不要草稿模型的方法只在提示里有原文时赚**。改写任务上 ngram-cache 对零草稿基线同一轮快 1.60 到 1.91 倍；写新代码、新散文时 ngram-simple、map、mod 一次草稿都不出[[6]](https://github.com/ggml-org/llama.cpp/pull/5479)[[7]](https://github.com/ggml-org/llama.cpp/pull/19164)。
+- **MoE 配不够小的草稿照样变慢**。granite 3B-A800M 配 1B-A400M，k = 2 接受率 82%，仍然只有基线的 0.66 倍，账输在验证上[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/speculative.md)。
 
 **📎 与系列其他文档的分工**：本篇只讲单请求的投机解码。decode 为什么受带宽限制见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；llama-bench 的用法和噪声见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；量化格式见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)；KV cache 的 seq_rm 见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)；采样器链和温度见 [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md)；MoE 专家怎么放见 [LCPP-11｜内部｜GPU 卸载与 MoE：-ngl、专家放置、fit 和专家缓存](./11-gpu-offload-moe.md)；多卡见 [LCPP-12｜内部｜多卡与 RPC：-sm layer、流水线、张量并行和 RPC](./12-multi-gpu-rpc.md)。llama-server 里的投机和并发槽位放在 LCPP-14，各篇参数汇总放在 LCPP-17。
 
-# 第 1 章 · 一轮投机做了什么
+# 第 1 章：一轮投机做了什么
 
 ## 1.1 猜 k 个，验 k+1 个
 
@@ -42,7 +42,7 @@ server 侧同样的做法在 2026 年合入[[14]](https://github.com/ggml-org/ll
 
 > 🔑 **本章要点**：一轮投机是草稿 k 次前向加目标 1 次 k+1 宽的前向，落地 1 到 k+1 个 token。没接受的位置靠 seq_rm 删，循环结构的模型改用检查点回滚。温度 0 时输出和不开投机逐字相同，本机三对输出都核对过。
 
-# 第 2 章 · CPU 上验证不白送
+# 第 2 章：CPU 上验证不白送
 
 ## 2.1 一次喂 n 个 token 要多久
 
@@ -62,7 +62,7 @@ bf16 目标这条线噪声大：喂 1 个 44.7 ms，喂 5 个 38.8 ms，喂 17 �
 
 > 🔑 **本章要点**：CPU 上 Q8_0 目标一次喂 5 个 token 是喂 1 个的 1.99 倍，喂 17 个是 4.03 倍，论文的 v = 1 假设不成立。低位量化的 v(k) 更陡。先用 llama-bench -p 1,2,3,5,9,17 把目标的这条线测出来。
 
-# 第 3 章 · 期望产出和回本条件
+# 第 3 章：期望产出和回本条件
 
 ## 3.1 每轮落地几个
 
@@ -80,9 +80,9 @@ bf16 目标这条线噪声大：喂 1 个 44.7 ms，喂 5 个 38.8 ms，喂 17 �
 
 ## 3.3 c 靠体量差拉开
 
-**📎 展开阅读：**Chen 等人的实验里目标是 70B 的 Chinchilla，草稿是专门训练的 4B 小模型，参数量差十几倍，c 天然就低，2 到 2.5 倍的加速主要来自 E[[10]](https://arxiv.org/abs/2302.01318)。草稿和目标同一个体量级、只差量化位数时，c 掉不到这么低。
+**📎 展开阅读**：Chen 等人的实验里目标是 70B 的 Chinchilla，草稿是专门训练的 4B 小模型，参数量差十几倍，c 天然就低，2 到 2.5 倍的加速主要来自 E[[10]](https://arxiv.org/abs/2302.01318)。草稿和目标同一个体量级、只差量化位数时，c 掉不到这么低。
 
-# 第 4 章 · 预测和实测
+# 第 4 章：预测和实测
 
 ## 4.1 同一个草稿，两个目标
 
@@ -106,7 +106,7 @@ Q8_0 配 Q4_0、k = 4 的三轮是 0.58、0.64、0.64 倍，基线在 46.5 到 5
 
 > 🔑 **本章要点**：Q8_0 目标配 Q4_0 草稿，同一轮交替跑稳定在 0.58 到 0.64 倍；同一个草稿配 bf16 目标，后两轮 1.26 和 1.23 倍。用实测 v(k) 的预测和实测只差几个百分点。比较快慢要和基线交替跑，按同一轮算比值。
 
-# 第 5 章 · 每轮的时间和草稿怎么选
+# 第 5 章：每轮的时间和草稿怎么选
 
 ## 5.1 草稿随 k 线性涨，验证比 bench 还贵
 
@@ -130,7 +130,7 @@ IQ2_M 的 α 是 0.68 和 0.56，c 反而是 1.05，比目标还慢。实测加�
 
 > 🔑 **本章要点**：k = 4 时一轮 121.5 ms，草稿 50.8 ms，验证和其余 70.7 ms，比 bench 测的 k+1 宽前向贵一倍多，多出的是逐位采样和循环。草稿量化压到 Q2_K、IQ2_M，α 掉到一半左右，c 却没降多少，停在 Q4_0。
 
-# 第 6 章 · 越往后越猜不中，p_min 早停
+# 第 6 章：越往后越猜不中，p_min 早停
 
 ## 6.1 每个位置的接受率
 
@@ -156,7 +156,7 @@ p_min 再高就开始亏：code 在 0.9 时接受率 100%，平均接受长度�
 
 > 🔑 **本章要点**：无条件接受率随位置单调掉，k = 16 时 prose 第 4 位只剩 0.23。p_min 0.6 到 0.8 让草稿按把握早停，prose 从 11.2 涨到 24.1 t/s，相当于自动选 k。它补不了 c 太高的账。
 
-# 第 7 章 · 温度大于 0：逐位比对和拒绝采样
+# 第 7 章 温度大于 0：逐位比对和拒绝采样
 
 ## 7.1 逐位比对和拒绝采样
 
@@ -188,7 +188,7 @@ PR #30213 加了一个分布检验：在整个词表上随机生成 q 当草稿�
 
 > 💡 **常见误区**：温度大于 0 时用 speculative-simple 测出来的接受率是逐位比对的，加 --spec-draft-sampling probabilistic 也不会变。要测拒绝采样，用 server 加这个参数，或者本机用老的 llama-speculative。
 
-# 第 8 章 · 不要草稿模型的几条路
+# 第 8 章：不要草稿模型的几条路
 
 ## 8.1 从上下文里抄
 
@@ -220,7 +220,7 @@ Fu 等人的 lookahead decoding 不要草稿，也不要语料：目标自己在
 
 > 🔑 **本章要点**：提示里有原文时，ngram-cache 对零草稿同一轮快 1.60 到 1.91 倍，llama-lookup 接受率 57%。写新内容时 ngram-simple、map、mod 一次草稿都不出，ngram-mod 缺省 n_min = 48 更是如此。lookahead 每步喂 60 到 120 个 token，CPU 上只有 5 t/s 左右。
 
-# 第 9 章 · MoE、词表和检查点
+# 第 9 章：MoE、词表和检查点
 
 ## 9.1 换一对 MoE：接受率 82%，照样变慢
 
@@ -242,7 +242,7 @@ k = 2 时接受率 82.1%，平均接受长度 2.63，速度 30.6 t/s，是基线
 
 > 🔑 **本章要点**：granite MoE 那对接受率 82%，k = 2 仍是基线的 0.66 倍，验证和其余是单 token 的 4.2 倍，账输在验证上，我推测是宽批次碰到的专家更多。草稿和目标的词表类型、bos、eos 要相同，大小差不超过 128。循环结构的目标靠检查点回滚，接受率低时代价大。
 
-# 第 10 章 · 草稿从哪来
+# 第 10 章：草稿从哪来
 
 ## 10.1 独立草稿模型
 
@@ -268,7 +268,7 @@ DFlash 用块扩散的小模型一次前向出整块草稿，不再逐个生成�
 
 > 🔑 **本章要点**：草稿有三类来源：独立小模型、挂在目标上的头（EAGLE-3、MTP、DFlash、DSpark）、不要模型的 n-gram 和 lookahead。论文报 2 到 6 倍，都在 GPU、批量 1、体量差十倍以上的条件下，本机未测。
 
-# 第 11 章 · 怎么配与上线清单
+# 第 11 章：怎么配与上线清单
 
 ## 11.1 按场景配
 

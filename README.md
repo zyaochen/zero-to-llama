@@ -14,7 +14,7 @@
 
 ## 版本基线
 
-- **01–22 章历史基线**：llama.cpp 主干提交 `0ec4027`（2026-10-30），发行版 `v0.8.0`（2026-10-28），ggml `0.28.0`；历史章节源码链接与行号按此锁定
+- **01–22 章历史基线**：llama.cpp 主干提交 `0ec4027`（2026-10-30），发行版 `v0.8.0`（2026-10-28），ggml 0.28.0；历史章节源码链接与行号按此锁定
 - **第 23 章及后续新基线**：llama.cpp `master` 提交 `5303dd9`（2026-12-11），发行版 `v1.1.1` / 滚动构建 `b13171`（Qwen4-35B-A3B 最早包含构建 `b12969`，PR #33626）
 - 实测机器：4 vCPU（AMD EPYC，AVX512、AVX512_VNNI、AVX512_BF16），8 GB 内存，无 GPU
 - 编译：`cmake -B build -DCMAKE_BUILD_TYPE=Release`，默认 `GGML_NATIVE=ON`、`GGML_OPENMP=ON`、`GGML_CPU_REPACK=ON`
@@ -26,7 +26,7 @@
 无 GPU 的小机器和大模型部署案例是两回事，不要混为一谈：
 
 - **CPU 层（本仓库默认）**：预测器、解析器、模拟器和回归测试只吃标准库，在 8 GB 无 GPU 机器上直接跑，用 Qwen3-0.6B 做 smoke test 和历史夹具。
-- **GPU 部署层（双模型基线）**：通用主线是稠密 `Qwen3.8-27B`（llama.cpp 架构 `qwen35`）和 MoE `Qwen3.5-35B-A3B`（`qwen35moe`）。它们的几何、revision 和 GGUF 制品字节登记在 `common/dual_models.json`，显存账走 `common/hybrid_ledger.py`。这一层只做启动前的字节推算，真实 pp/tg、峰值显存必须上 GPU 实测后回填，`measurement_status` 在实测前保持 `pending_gpu_measurement`。
+- **GPU 部署层（双模型基线）**：通用主线是稠密 Qwen3.8-27B（llama.cpp 架构 `qwen35`）和 MoE Qwen3.5-35B-A3B（`qwen35moe`）。它们的几何、revision 和 GGUF 制品字节登记在 `common/dual_models.json`，显存账走 `common/hybrid_ledger.py`。这一层只做启动前的字节推算，真实 pp/tg、峰值显存必须上 GPU 实测后回填，`measurement_status` 在实测前保持 `pending_gpu_measurement`。
 
 ## 文件命名约定
 

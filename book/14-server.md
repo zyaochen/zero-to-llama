@@ -6,19 +6,19 @@
 >
 > **代码**：[zero-to-llama/14-server](../14-server)。本篇没有在本机启动 llama-server，也不启动任何监听端口的程序。服务端的调度逻辑用三样东西逼近：llama-batched-bench 测同一个上下文里 B 条序列一起解码的吞吐，llama-parallel 模拟多个客户端连续投递请求，test-server-component 是服务端组件的单元测试，不加载模型、不开端口，本机 49 个用例 191 条断言全过。槽位选择和提示缓存的淘汰规则由 slot_sim.py 按源码复刻，test_server.py 是 16 个回归用例。server-bench.py 的压测、router 多模型和 server 侧投机解码未在本机实测，数字引 PR 和论文。基线是主干 0ec4027，模型是 Qwen3-0.6B，机器是 4 核 EPYC 云主机无 GPU。
 
-# 导读 · 先给结论
+# 导读：先给结论
 
-- **server 的并发是迭代级调度。**所有槽位在一个主循环线程里拼成一个 batch 调 llama_decode，每轮先放生成中槽位的 1 个 token，再用提示块填满 n_batch，这就是 Orca 的连续批处理加 SARATHI 的分块预填充[[1]](https://www.usenix.org/conference/osdi22/presentation/yu)[[2]](https://arxiv.org/abs/2308.16369)[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-context.cpp)。
-- **并发换吞吐，代价是每条变慢。**Q8_0、提示 128，B 从 1 到 16，总解码吞吐 49.9 到 172.1 t/s，涨 3.45 倍；每条序列只分到 10.8 t/s，是单条的 1/4.6[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/batched-bench/batched-bench.cpp)。
-- **统一 KV 在高并发下慢。**分开和统一交替跑 3 轮，B = 16 时统一 KV 每轮都慢 25% 到 38%；不写 -np 时 server 自动开统一 KV，写了 -np 才缺省分开[[5]](https://github.com/ggml-org/llama.cpp/pull/14363)[[6]](https://github.com/ggml-org/llama.cpp/pull/16736)[[7]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server.cpp)。
-- **-c 是总账。**不统一时按槽位数平分再补齐到 256，-c 4096 -np 3 实际分到 4608 格，每条只有 1536[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-context.cpp)。
-- **共享前缀只算一次。**提示 384、B = 16，预填充从 21.3 秒降到 1.1 秒；llama-parallel 4 个槽位共享 273 token 的系统提示，跑完 16 条从 26.4 秒降到 16.2 秒[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/examples/parallel/parallel.cpp)。
-- **用户比槽位多时要靠 RAM 缓存。**4 个槽位、16 个用户的多轮对话，缺省 8192 MiB 的缓存把提示复用率从 0.46 拉到 0.88；用户不超过槽位数时缓存用不上[[10]](https://github.com/ggml-org/llama.cpp/pull/16391)[[11]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-task.cpp)。
+- **server 的并发是迭代级调度**。所有槽位在一个主循环线程里拼成一个 batch 调 llama_decode，每轮先放生成中槽位的 1 个 token，再用提示块填满 n_batch，这就是 Orca 的连续批处理加 SARATHI 的分块预填充[[1]](https://www.usenix.org/conference/osdi22/presentation/yu)[[2]](https://arxiv.org/abs/2308.16369)[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-context.cpp)。
+- **并发换吞吐，代价是每条变慢**。Q8_0、提示 128，B 从 1 到 16，总解码吞吐 49.9 到 172.1 t/s，涨 3.45 倍；每条序列只分到 10.8 t/s，是单条的 1/4.6[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/batched-bench/batched-bench.cpp)。
+- **统一 KV 在高并发下慢**。分开和统一交替跑 3 轮，B = 16 时统一 KV 每轮都慢 25% 到 38%；不写 -np 时 server 自动开统一 KV，写了 -np 才缺省分开[[5]](https://github.com/ggml-org/llama.cpp/pull/14363)[[6]](https://github.com/ggml-org/llama.cpp/pull/16736)[[7]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server.cpp)。
+- **-c 是总账**。不统一时按槽位数平分再补齐到 256，-c 4096 -np 3 实际分到 4608 格，每条只有 1536[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-context.cpp)。
+- **共享前缀只算一次**。提示 384、B = 16，预填充从 21.3 秒降到 1.1 秒；llama-parallel 4 个槽位共享 273 token 的系统提示，跑完 16 条从 26.4 秒降到 16.2 秒[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/examples/parallel/parallel.cpp)。
+- **用户比槽位多时要靠 RAM 缓存**。4 个槽位、16 个用户的多轮对话，缺省 8192 MiB 的缓存把提示复用率从 0.46 拉到 0.88；用户不超过槽位数时缓存用不上[[10]](https://github.com/ggml-org/llama.cpp/pull/16391)[[11]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-task.cpp)。
 - **上下文撑满时缺省截停。**--context-shift 和 --cache-reuse 要显式打开，多模态和不能平移的模型上自动关闭；SWA 和循环结构靠缺省 32 个检查点回退[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/arg.cpp)[[13]](https://github.com/ggml-org/llama.cpp/pull/15293)。
 
 **📎 与系列其他文档的分工**：KV cache 的账本、量化和 seq_rm 见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)；llama-bench 的噪声和交替跑的做法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；CPU 线程和带宽见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)；单请求的投机解码见 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md)。router 多模型、部署和运维放在 LCPP-16，各篇参数汇总放在 LCPP-17。
 
-# 第 1 章 · 一个模型怎么同时接多条请求
+# 第 1 章：一个模型怎么同时接多条请求
 
 ## 1.1 从按请求凑批到按迭代调度
 
@@ -40,7 +40,7 @@ server 的行为分成两部分。批处理和 KV 布局对速度的影响，本
 
 调度规则本身，比如新请求落到哪个槽位、RAM 缓存存什么删什么，和模型无关。我把 get_available_slot 和 server_prompt_cache 的逻辑按源码抄成 slot_sim.py，用整数 token 跑多轮对话的请求流，数每条请求要重算多少提示。KV 账本那部分，用 batched-bench -v 的日志逐条核对模拟器算出的 n_ctx 和 n_ctx_seq。
 
-# 第 2 章 · 槽位和一次 llama_decode
+# 第 2 章：槽位和一次 llama_decode
 
 ## 2.1 一批里装了什么
 
@@ -60,7 +60,7 @@ llama_decode 找不到连续的 KV 空位时返回 1。server 的处理分三步
 
 > 🔑 **本章要点**：一轮 llama_decode 里先放所有生成中槽位的 1 个 token，再用提示块填满 n_batch，这是连续批处理加分块预填充。任务类型、LoRA 不同的请求拼不进同一批。decode 找不到空位时，统一 KV 先清空闲槽位，再减半 n_batch，到 1 还不行就报错。
 
-# 第 3 章 · 并发能换回多少吞吐
+# 第 3 章：并发能换回多少吞吐
 
 ## 3.1 B 翻倍，总吞吐只涨三到五成
 
@@ -86,7 +86,7 @@ bf16 文件 1.5 GB，是 Q8_0 的 1.9 倍，单条最慢，B = 16 时反超 Q8_0
 
 > 🔑 **本章要点**：分开 KV、Q8_0、提示 128，B 从 1 到 16 总解码吞吐涨 3.45 倍，每条只剩 1/4.6，预填充总耗时随 B 线性涨。bf16 单条最慢，并发后涨 4.75 倍，B = 16 时反超 Q8_0。-np 是在吞吐和单条延迟之间选点。
 
-# 第 4 章 · 统一 KV 还是分开
+# 第 4 章：统一 KV 还是分开
 
 ## 4.1 交替跑 3 轮
 
@@ -106,7 +106,7 @@ PR #16736 让 server 支持跨槽位的统一缓存，同时改了缺省：不�
 
 > 💡 **常见误区**：不写 -np 和写 -np 4 不等价：前者统一 KV，后者分开。同样 4 个槽位，前者每个槽位能用满整份 -c，后者每个只有四分之一；高并发解码前者慢。迁移配置时把 -np 和 -kvu 都显式写上。
 
-# 第 5 章 · -c 和 -np 怎么分账
+# 第 5 章：-c 和 -np 怎么分账
 
 ## 5.1 不统一时平分，再补齐到 256
 
@@ -128,7 +128,7 @@ KV 的字节数在 [LCPP-08｜内部｜KV cache 与长上下文：账本、深�
 
 > 🔑 **本章要点**：-c 是所有槽位的总账。不统一时按槽位数平分，每份再补齐到 256，总量可能比 -c 多，-c 4096 -np 3 实际是 4608 格。每个槽位的上限是 n_ctx_seq，超过就报错，别的槽位空着也借不来。先定单条上限，再乘槽位数得 -c。
 
-# 第 6 章 · 共享前缀只算一次
+# 第 6 章：共享前缀只算一次
 
 ## 6.1 batched-bench 的 -pps
 
@@ -158,7 +158,7 @@ SGLang 把这件事做到了极致：Zheng 等人用基数树管理所有请求�
 
 > 🔑 **本章要点**：共享前缀只算一次，提示 384、B = 16 时预填充差 20 倍；llama-parallel np 4 共享 273 token 的系统提示，跑完 16 条从 26.4 秒降到 16.2 秒，比 -np 从 4 加到 8 还管用。server 靠 cache_prompt 和槽位选择复用前缀，系统提示要逐字一致。
 
-# 第 7 章 · 新请求落到哪个槽位
+# 第 7 章：新请求落到哪个槽位
 
 ## 7.1 先比相似度，再按 LRU
 
@@ -184,11 +184,11 @@ PR #16391 给 server 加了主机内存里的提示缓存：槽位里换下来�
 
 用户数是另一个门槛。用户不超过槽位数时，每个用户一直落在自己的槽位，cache_prompt 已经够用，开不开缓存复用率都是 0.878。8 个用户时不开缓存掉到 0.612，开了是 0.885；32 个用户时分别是 0.440 和 0.869。-sps 设成 0.5 时，选法里 LRU 从 4 次涨到 56 次，复用率和 0.1 差不多，因为换提示那一步会从缓存里把对的条目找回来。
 
-**📎 展开阅读：**模拟器只复刻了选槽和缓存规则，没有模拟生成耗时，也没有模拟缓存存取 KV 状态本身的时间。存一个 2000 token 的状态要拷 220 MiB 左右，在内存带宽充足的机器上是几十毫秒的量级，我没有实测。test_server.py 的 16 个用例逐条对着源码写，例如 f_keep 0.1 不换、两项都更好才换、空槽优先。
+**📎 展开阅读**：模拟器只复刻了选槽和缓存规则，没有模拟生成耗时，也没有模拟缓存存取 KV 状态本身的时间。存一个 2000 token 的状态要拷 220 MiB 左右，在内存带宽充足的机器上是几十毫秒的量级，我没有实测。test_server.py 的 16 个用例逐条对着源码写，例如 f_keep 0.1 不换、两项都更好才换、空槽优先。
 
 > 🔑 **本章要点**：新请求先找前缀最像的空闲槽位，f_sim 超过 0.1 就选，否则按 LRU。用户比槽位多时，缺省 8192 MiB 的 RAM 缓存把模拟的复用率从 0.46 拉到 0.88；用户不超过槽位数时缓存没用。256 MiB 太小，存不下一条长对话。
 
-# 第 8 章 · 上下文不够时
+# 第 8 章：上下文不够时
 
 ## 8.1 提示太长、KV 不够和生成撑满
 
@@ -210,7 +210,7 @@ cache_prompt 只复用最长公共前缀，前缀之后只要变了一个 token�
 
 > 🔑 **本章要点**：提示超长直接报错；生成撑满缺省截停，--context-shift 打开后丢掉 n_keep 之后的一半续写。--cache-reuse N 能在中间删掉一段后平移复用后面的 KV，缺省关闭，多模态上自动关。SWA 和循环结构模型靠缺省 32 个检查点回退。
 
-# 第 9 章 · 上线前看什么
+# 第 9 章：上线前看什么
 
 ## 9.1 /metrics 里的几项
 
@@ -236,7 +236,7 @@ test-server-component 测的是服务端的组件，不加载模型，也不开�
 
 > 🔑 **本章要点**：上线前加 --metrics，盯 requests_deferred 和 n_busy_slots_per_decode：前者不为 0 说明槽位不够，后者远小于 -np 说明槽位开多了。/slots 缺省打开，调试开关会吐出用户输入。改代码先跑 test-server-component，端到端压测用 server-bench.py，本篇没有跑。
 
-# 第 10 章 · 多模型和投机
+# 第 10 章：多模型和投机
 
 ## 10.1 一个进程挂多个模型
 
@@ -246,7 +246,7 @@ PR #17470 让 llama-server 能当路由：不指定 -m 启动时，它按请求�
 
 server 给每个槽位配一个草稿，-md 指定草稿模型，验证时草稿 token 和别的槽位的 token 拼在同一批里。PR #17808 改进了 server 里投机解码的速度，它修的问题是 server 每轮起草的 token 比 speculative-simple 少，同样的参数跑得更慢[[37]](https://github.com/ggml-org/llama.cpp/pull/17808)。并发高了以后算力不再闲置，验证多出来的 token 不再免费，[LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md) 第 3 章的公式里 v(k) 会变陡，投机的收益随 -np 增大而缩小。我没有在 server 里实测投机，这一节只读了源码和 PR。
 
-# 第 11 章 · 怎么配与上线清单
+# 第 11 章：怎么配与上线清单
 
 ## 11.1 按场景配
 
