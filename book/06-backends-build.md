@@ -18,7 +18,7 @@
 
 **📎 与系列其他文档的分工**：本篇只讲编译和后端选择。第一次编译和运行的完整步骤见 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md)；预填充和解码各自受什么限制见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；测速方法和噪声处理见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；repack 发生在加载阶段，加载流程见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)；调度器怎么在后端之间切图见 [LCPP-05｜内部｜ggml 与计算图：建图、内存规划、调度和复用](./05-ggml-graph.md)；Q4_K、Q8_0 的块格式见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。线程数和 NUMA 放在 LCPP-10，GPU 层数卸载放在 LCPP-11，多卡和 RPC 放在 LCPP-12。
 
-# 第 1 章：为什么要自己编
+# 第 1 章：源码编译的动机与对照方案
 
 ## 1.1 发布包和自己编的差别
 
@@ -114,7 +114,7 @@ missing 0 unused 4
 
 check_build.py 把 system_info 里的指令集名映射到 /proc/cpuinfo 的 flags，两边一比就知道哪些编进去了而 CPU 没有，哪些 CPU 有却没编进去[[34]](https://docs.kernel.org/arch/x86/cpuinfo.html)。AVX512 一项对应 avx512f、cd、vl、dq、bw 五个 flag 同时存在。它只依赖标准库，给一个构建目录也能读 CMakeCache 报 Release、NATIVE、BACKEND_DL 这些开关。
 
-## 3.3 AVX512 为什么只快两成
+## 3.3 AVX512 仅提速两成的原因
 
 AVX512 的向量宽度是 AVX2 的两倍，实测预填充只快 19% 至 29%，原因有两层。按 roofline 模型，预填充的矩阵乘算术强度高，受算力限制，指令集宽度直接有用；解码每个 token 要把全部权重读一遍，受带宽限制，指令集再宽也没用[[3]](https://dl.acm.org/doi/10.1145/1498765.1498785)。我在 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md) 里按这台机器的带宽算过解码上限，实测的 50 多 t/s 已经贴着那条线。
 
@@ -138,7 +138,7 @@ GGML_CPU_ALL_VARIANTS 要求同时开 GGML_BACKEND_DL，否则配置阶段直接
 
 我把每个变体单独放进一个目录，只留它一个 CPU 库，测 Q4_K_M 单线程 pp256。曲线有三个台阶：AVX 把 x64 的 3.7 拉到 71 左右，AVX2 加 FMA 到 116，AVX512 到 152 至 160。台阶内部的差别都很小。VBMI 几乎不起作用，skylakex 152.5 对 cannonlake 152.2。VNNI 有 5%，skylakex 152.5 对 cascadelake 159.8。BF16 对 Q4_K 没有影响。
 
-## 4.2 分数怎么算
+## 4.2 变体打分规则
 
 每个变体库导出一个 ggml_backend_score 函数，编译时开了哪些特性就在运行时用 CPUID 检查哪些[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/arch/x86/cpu-feats.cpp)[[37]](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)。缺任何一个直接返回 0，表示这台机器跑不了；全都有就从 1 开始，每个特性加一个固定的位：FMA 是 1，F16C 是 2，SSE 4.2 是 4，BMI2 是 8，AVX 是 16，AVX2 是 32，AVX_VNNI 是 64，AVX512 是 128，VBMI 是 256，BF16 是 512，AVX512_VNNI 是 1024，AMX_INT8 是 2048。
 
@@ -162,7 +162,7 @@ ggml_backend_load_best 先定搜索目录：编译时指定的 GGML_BACKEND_DIR�
 
 > 🔑 **本章要点**：ALL_VARIANTS 在 x86 上编 14 个 CPU 库，按 CPUID 打分，缺特性记 0，取最高分，本机选中 zen4，比 native 快 11%。当前目录在搜索路径里，score 不检查 XCR0，这两点在部署时要防。
 
-# 第 5 章：BLAS 为什么没变快
+# 第 5 章：BLAS 未能提速的原因
 
 ## 5.1 BLAS 后端接管什么
 
@@ -198,7 +198,7 @@ done; done
 
 passive 只是止血，同样设 passive，native 构建 4 线程的 Q8_0 是 351.7，blas 是 125.5，还是差将近 3 倍。2 线程时默认设置反而最快，因为两套线程池加起来正好 4 个，没有超订。线程打架只是叠加上去的问题，根子还是量化权重要先反量化成 F32。
 
-## 5.4 Q4_0 为什么打平
+## 5.4 Q4_0 成绩打平的原因
 
 开 BLAS 的模型，调度器会把满足条件的 MUL_MAT 切给 BLAS 后端，每切一次就是一个 split，我用 GGML_SCHED_DEBUG 数了一下：Q4_K_M 58 个 split，Q8_0 282 个，Q4_0 只有 2 个。Q4_0 几乎没被切，原因是它的权重在加载时被 repack 进了 CPU_REPACK 缓冲，这种缓冲的 is_host 是空，BLAS 的 supports_buft 判它不是主存，不接[[13]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/repack.cpp)[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-blas/ggml-blas.cpp)。
 
@@ -295,7 +295,7 @@ nvcc 的架构分两层：virtual 架构对应 PTX，一种中间表示，装进
 
 容器里跑时这一点特别容易被忽略，因为缓存目录缺省在用户主目录下，容器每次重建都是空的，每次冷启动都要重新 JIT。要么把 CUDA_CACHE_PATH 挂到持久卷上，要么编译时把目标卡的 real 架构写进去。
 
-## 8.3 架构列表我怎么写
+## 8.3 架构列表的编写原则
 
 build.md 给的写法是用分号分隔计算能力，比如同时服务 4090 和 3080 Ti，就写 86;89[[43]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/build.md#cuda)。我的规则很简单：线上实际在用的卡，每种写一个 real；想给没见过的新卡留条路，再加一个最高的 virtual。构建机没有 GPU 又开着 GGML_NATIVE 时，nvcc 会报 Cannot find valid GPU for -arch=native 的警告，这时一定要显式写架构。
 
@@ -345,7 +345,7 @@ Intel GPU 走 SYCL 后端，依赖 oneAPI Base Toolkit[[53]](https://www.intel.c
 
 Metal 在 macOS 上缺省打开，不用加任何开关，关掉写 -DGGML_METAL=OFF；运行时 -ngl 0 不把层放上 GPU[[55]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/build.md#metal-build)。内核用 Metal Shading Language 写[[56]](https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf)，Apple 芯片的 CPU 和 GPU 共享内存，权重不需要在主存和显存之间拷贝。
 
-## 9.4 多卡怎么切
+## 9.4 多卡切分策略
 
 一台机器有多张卡时，-sm 决定怎么切模型：none 只用一张，layer 按层分给各卡，这是缺省值，row 按行切已标为弃用，tensor 是实验性的张量并行。-ts 给每张卡的比例，-mg 指定主卡，--device 挑设备，--list-devices 列出可用设备[[57]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/multi-gpu.md)。CUDA_VISIBLE_DEVICES 在进程层面藏卡，--device 在 llama.cpp 内部挑卡，两者叠加时编号会重排。切分的代价和实测放在 LCPP-12。
 
@@ -353,7 +353,7 @@ Metal 在 macOS 上缺省打开，不用加任何开关，关掉写 -DGGML_METAL
 
 # 第 10 章：Docker 与发布包
 
-## 10.1 官方发布包怎么编
+## 10.1 官方发布包的编译配置
 
 release.yml 里 Linux 的 CPU、Vulkan、CUDA 三个包用同一组开关：GGML_BACKEND_DL=ON、GGML_NATIVE=OFF、GGML_CPU_ALL_VARIANTS=ON，RPATH 设成 \$ORIGIN，另外都开 GGML_RPC 和 server[[17]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/.github/workflows/release.yml)。每个官方 Linux 包里都带着第 4 章那 14 个 CPU 库，GPU 包只是多了一个 GPU 后端的 .so。
 
@@ -393,7 +393,7 @@ WORKDIR /app
 
 > 🔑 **本章要点**：官方 Linux 包都是 BACKEND_DL 加全变体，CUDA 包用缺省宽架构列表，CUDA 13 包不含 Pascal；自己做镜像时写死架构、钉死 GGML_BACKEND_DIR、开 ccache。
 
-# 第 11 章：怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按部署目标选
 

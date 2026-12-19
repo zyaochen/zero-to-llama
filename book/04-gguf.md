@@ -18,7 +18,7 @@
 
 **📎 与系列其他文档的分工**：本篇只讲文件和加载。加载日志里三项内存怎么读，见 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md)；加载完以后速度上限怎么算，见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；加载时间怎么测才有可比性，见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；Q4_K、Q6_K 这些块格式本身和配方怎么选，见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。计算图和调度器放在 LCPP-05，CPU 线程和 NUMA 调优放在 LCPP-10。
 
-# 第 1 章：为什么要拆开 GGUF
+# 第 1 章：拆解 GGUF 的动机与方法
 
 ## 1.1 一个文件装下整个模型
 
@@ -180,7 +180,7 @@ for i in range(n_t):
 
 ## 5.3 每条检查一个坏文件
 
-test_gguf.py 用 gguf_write.py 造样本：3 个合法文件，19 种坏法，2 个分卷键用例，1 个 mmap 对齐用例，设了 MODELS 环境变量时再加真实模型和只有文件头的夹具，一共 26 个。每种坏法只改一处字节，断言 gguf_check.py 报出的错误里含有预期的关键词。
+test_gguf.py 用 gguf_write.py 造样本：3 个合法文件，19 种坏法，2 个分卷键用例，1 个 mmap 对齐用例，设了 MODELS 环境变量时再加真实模型和只有文件头的测试样本，一共 26 个。每种坏法只改一处字节，断言 gguf_check.py 报出的错误里含有预期的关键词。
 
 ```bash
 python3 test_gguf.py
@@ -189,7 +189,7 @@ python3 test_gguf.py
 python3 gguf_check.py --json broken.gguf | python3 -m json.tool | grep -A2 errors
 ```
 
-只有文件头的夹具是个实用的技巧：把一个 30 GB 文件的前 8 MB 截下来，就得到一个能放进仓库的测试样本，KV 和张量目录完整，数据段缺失。gguf_check.py 会报截断，但分段账本和 KV 都能正常输出；gguf_diff.py 也能用它比较元数据。
+截断只留文件头是个实用的技巧：把一个 30 GB 文件的前 8 MB 截下来，就得到一个能放进仓库的测试样本，KV 和张量目录完整，数据段缺失。gguf_check.py 会报截断，但分段账本和 KV 都能正常输出；gguf_diff.py 也能用它比较元数据。
 
 > 💡 **常见误区**：gguf.cpp 不校验张量数据本身。字节翻转、量化值溢出这些问题，加载时一概不报，要么等推理输出出错，要么用 llama-gguf-hash 和发布方给的哈希对比。
 
@@ -256,7 +256,7 @@ load_tensors:   CPU_REPACK model buffer size =   204.75 MiB
 ... token_embd.weight (and 142 others) cannot be used with CPU_REPACK
 ```
 
-## 7.2 为什么普通读没有这笔账
+## 7.2 普通读不额外增加内存的原因
 
 普通读本来就要把权重从文件拷进匿名内存，repack 是在拷的时候顺手重排，没有第二份，所以两种开关下 RSS 都是 581 MiB。mmap 下情况不同：文件页已经映射进来并算进了 RSS，repack 还要另开一块匿名内存放重排后的副本，被重排的那 205 MiB 文件页就白映射了。
 
@@ -311,7 +311,7 @@ IQ2_M 多出 4 个 quantize.imatrix.\* 键，记录量化时用的重要性矩�
 
 # 第 9 章：分卷、合并和哈希
 
-## 9.1 为什么要切
+## 9.1 分卷的动机与命名规则
 
 Hugging Face 单个文件有大小上限，几十 GB 的模型一般切成若干卷上传。llama-gguf-split 在 2024 年 3 月加入，按批次切分和合并[[5]](https://github.com/ggml-org/llama.cpp/pull/6135)；随后模型加载器学会了直接读多卷文件，用户只要指定第一卷[[52]](https://github.com/ggml-org/llama.cpp/pull/6187)。卷名的格式是 前缀-00001-of-00003.gguf，llama.h 里的 llama_split_path 和 llama_split_prefix 负责拼和拆这个名字。
 
@@ -358,7 +358,7 @@ llama-gguf-hash -c manifest.txt models/q-Q4_K_M.gguf   # 发布后对清单
 
 ## 10.1 -hf 参数
 
-llama.cpp 可以直接从 Hugging Face 拉模型：-hf 用户名/仓库名，后面可以跟冒号加量化类型，比如 :Q4_K_M。不写量化类型时先找 Q4_K_M，找不到就取仓库里第一个 GGUF。仓库里有 mmproj 文件时会一起下载，--no-mmproj 关掉。Hub 上的 GGUF 页面列了每个文件的类型和大小，可以先看再选[[9]](https://huggingface.co/docs/hub/gguf)。
+llama.cpp 可以直接从 Hugging Face 拉模型：-hf 后接 owner/repo 形式的仓库标识，后面可以跟冒号加量化类型，比如 :Q4_K_M。不写量化类型时先找 Q4_K_M，找不到就取仓库里第一个 GGUF。仓库里有 mmproj 文件时会一起下载，--no-mmproj 关掉。Hub 上的 GGUF 页面列了每个文件的类型和大小，可以先看再选[[9]](https://huggingface.co/docs/hub/gguf)。
 
 ```bash
 llama-cli -hf Qwen/Qwen3-0.6B-GGUF:Q8_0 -p hi -n 8 -no-cnv
@@ -382,7 +382,7 @@ LLAMA_CACHE=/data/models llama-cli -hf Qwen/Qwen3-0.6B-GGUF -p hi -n 8 -no-cnv
 
 > 🔑 **本章要点**：-hf 默认找 Q4_K_M，支持断点续传、ETag 校验和分卷一起下。缓存目录用 LLAMA_CACHE 指到本地盘，下载完先跑检查、比较和哈希。
 
-# 第 11 章：怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按场景选
 

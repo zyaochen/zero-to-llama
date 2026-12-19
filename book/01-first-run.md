@@ -4,7 +4,7 @@
 >
 > 使用方式：只想跑起来，看第 2 至 6 章；关心内存，直接看第 7 至 10 章；第 11 章讲单次运行的速度数字怎么读、RSS 为什么比账本低，以及排障表。文中版本和数字核对于 2026 年 10 月 31 日。
 >
-> **代码**：[zero-to-llama/01-first-run](../01-first-run)。预测器和日志解析器只依赖 Python 标准库，不装 llama.cpp 也能跑；仓库里带一份录好的 -v 日志当测试夹具。基线是主干 0ec4027，模型是 Qwen3-0.6B Q4_K_M GGUF，机器是 4 核 EPYC 云主机无 GPU。
+> **代码**：[zero-to-llama/01-first-run](../01-first-run)。预测器和日志解析器只依赖 Python 标准库，不装 llama.cpp 也能跑；仓库里带一份录好的 -v 日志作为测试数据。基线是主干 0ec4027，模型是 Qwen3-0.6B Q4_K_M GGUF，机器是 4 核 EPYC 云主机无 GPU。
 
 # 导读：先给结论
 
@@ -19,7 +19,7 @@
 
 **📎 与系列其他文档的分工**：本篇只讲单机 CPU 的第一次运行。账本推广到 GPU、MoE 和任意架构见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)，测速方法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)，GGUF 内部结构见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)，后端和编译选项的全貌见 [LCPP-06｜内部｜后端与编译：CPU 变体、BLAS、repack 和 GPU 架构](./06-backends-build.md)，量化类型的选择见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)，采样链逐个拆开见 [LCPP-09｜内部｜采样、语法与聊天模板：截断链、温度、惩罚、GBNF 和模板](./09-sampling-grammar.md)，CPU 线程和 repack 的调优见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)。路线和全部章节见 [LCPP-00｜索引｜从 0 开始 llama.cpp：路线、章节与练习](./README.md)。
 
-# 第 1 章 问题：跑起来了，然后呢
+# 第 1 章：从跑起来到读懂账单
 
 ## 1.1 跑起来以后冒出的疑问
 
@@ -74,7 +74,7 @@ cmake --build build -j $(nproc)
 
 这些缺省值都写在 ggml/CMakeLists.txt 里[[10]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/CMakeLists.txt)。GGML_NATIVE 有一个容易被忽略的条件：检测到交叉编译，或者环境里设了 SOURCE_DATE_EPOCH，缺省就变成 OFF。后者是可复现构建的约定，很多发行版的打包流程会设它，于是发行版仓库里的 llama.cpp 天然不是按本机指令集编的。
 
-## 2.3 NATIVE 到底改了什么
+## 2.3 NATIVE 开关的作用
 
 GGML_NATIVE=ON 时，CPU 后端的 CMakeLists 直接给编译器加 -march=native[[11]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cpu/CMakeLists.txt)。GCC 的文档对它的定义是：探测本机 CPU 支持的全部指令集扩展并据此生成代码，同时按本机微架构调度指令[[12]](https://gcc.gnu.org/onlinedocs/gcc/x86-Options.html)。好处是 AVX512 这类扩展全部打开；代价是二进制只保证在同型号或更新的 CPU 上能跑。
 
@@ -161,7 +161,7 @@ Hugging Face 的权重是 safetensors：一个 8 字节的头长度，一段 JSO
 
 有一个容易忽略的细节：config.json 写着 tie_word_embeddings 为 true，意思是输出层和词嵌入共用一份权重，但这个仓库的 safetensors 里 lm_head.weight 和 model.embed_tokens.weight 是两个独立张量，转出来的 GGUF 也有独立的 output.weight。量化后它是 q6_K，121.7 MiB；token_embd 是 q4_K，83.5 MiB。两者加起来 205 MiB，接近整个 Q4_K_M 文件的一半，这是小模型大词表的典型形态。
 
-## 5.3 Q4_K_M 怎么分配位宽
+## 5.3 Q4_K_M 的位宽分配规则
 
 ```bash
 ./build/bin/llama-quantize models/qwen3-0.6b-bf16.gguf models/q-Q4_K_M.gguf Q4_K_M 4
@@ -211,7 +211,7 @@ common 加载模型后，会用这些推荐值覆盖用户没有显式设置的�
 
 ![采样链 11 步，生效的 4 个参数有 3 个来自 GGUF](assets/01-first-run/fig-04.svg)
 
-采样链的顺序也打在日志里：logits → ?penalties → ?dry → ?top-n-sigma → top-k → ?typical → top-p → min-p → ?xtc → temp-ext → greedy。带问号的步骤在参数为缺省值时跳过[[46]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/sampling.cpp)。
+采样链的顺序也打在日志里，依次为 logits、?penalties、?dry、?top-n-sigma、top-k、?typical、top-p、min-p、?xtc、temp-ext，最后接 greedy。带问号的步骤在参数为缺省值时跳过[[46]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/sampling.cpp)。
 
 top-k 截断来自故事生成的工作[[47]](https://arxiv.org/abs/1805.04833)，top-p 就是上面的 nucleus sampling，min-p 按最高概率的比例设门槛[[48]](https://arxiv.org/abs/2407.01082)，typical 按信息量接近期望值来挑词[[49]](https://arxiv.org/abs/2202.00666)。这套以链为单位组合采样器的结构是 2024 年重构出来的[[50]](https://github.com/ggml-org/llama.cpp/pull/9294)，每个采样器的实现都在 llama-sampler.cpp[[51]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-sampler.cpp)。
 
@@ -362,7 +362,7 @@ common_fit_params: fitting params to free memory took 1.17 seconds
 
 更极端的一次是我第一次带 -v 跑的日志：prompt 1.41 t/s，生成 1.46 t/s，加载 5976.95 ms，慢了五十倍。翻时间戳才发现，后台正在跑十几个变体的 perplexity，4 个核全被占满。这份日志的内存数字完全可用，内存账和负载无关；速度数字必须扔掉。正经比较要多次重复、报置信区间[[70]](https://doi.org/10.1145/1297027.1297033)，llama-bench 的 -r 参数就是干这个的[[71]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/llama-bench/README.md)，方法在 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)。
 
-## 11.2 RSS 为什么比账本低
+## 11.2 RSS 低于账本的原因
 
 用 getrusage 的 ru_maxrss 量峰值常驻内存[[72]](https://man7.org/linux/man-pages/man2/getrusage.2.html)，4096 上下文、生成 16 个 token。Q4_K_M 缺省 repack 时账本 1217 MiB、实测 1176 MiB，加 --no-repack 时账本不变、实测 973 MiB。bf16 账本 2195 MiB、实测 1948 MiB。
 

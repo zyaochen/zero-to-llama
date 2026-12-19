@@ -1,6 +1,6 @@
 # LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样
 
-> 🎯 **这篇文档解决什么问题**：decode 每出一个 token 都要把整份权重读一遍，投机解码的想法是让一个便宜的草稿先猜几个 token，目标模型一次前向把它们全验掉，猜中几个就省几次读权重。论文里这招能快 2 到 3 倍，我在 4 核 CPU 上照着配，Q8_0 目标配 Q4_0 草稿反而慢到 0.6 倍。这篇把一轮投机的账拆开：草稿花多少、目标一次验 k+1 个位置花多少、每轮能落地几个，再把 llama.cpp 里的草稿模型、p_min 早停、拒绝采样、n-gram 和 lookahead 逐个对到源码和实测，说清楚什么时候该开、怎么配。主线一句话：投机解码能不能回本，先看草稿和目标的单 token 耗时比 c，再看接受率 α。
+> 🎯 **这篇文档解决什么问题**：decode 每出一个 token 都要把整份权重读一遍，投机解码的想法是让一个便宜的草稿先猜几个 token，目标模型一次前向把它们全验掉，猜中几个就省几次读权重。论文里这招能快 2 到 3 倍，我在 4 核 CPU 上照着配，Q8_0 目标配 Q4_0 草稿反而慢到 0.6 倍。这篇把一轮投机的账拆开：草稿花多少、目标一次验 k+1 个位置花多少、每轮能产出几个 token，再把 llama.cpp 里的草稿模型、p_min 早停、拒绝采样、n-gram 和 lookahead 逐个对到源码和实测，说清楚什么时候该开、怎么配。主线一句话：投机解码能不能回本，先看草稿和目标的单 token 耗时比 c，再看接受率 α。
 >
 > 使用方式：只想知道怎么配，看导读和第 11 章；想先判断自己的组合能不能回本，看第 3、4 章；k 设多大、要不要加 p_min，看第 5、6 章；温度大于 0 时接受率掉得厉害，看第 7 章；改写、重构这类提示里带原文的任务，看第 8 章；MoE 和循环结构的模型，看第 9 章。文中版本和数字核对于 2026 年 10 月 31 日。
 >
@@ -24,11 +24,11 @@
 
 ![一轮投机：草稿猜 k 个，目标一次验 k+1 个位置](assets/13-speculative/fig-01.svg)
 
-论文里投机解码能快 2 到 3 倍，我在 CPU 上配出来却变慢了，所以先回到论文，看一轮投机到底做了什么。投机解码最早的形态是 Stern 等人的分块并行解码：模型额外长几个头，一次预测后面几个位置，再用主模型验，最长的一致前缀落地[[9]](https://arxiv.org/abs/1811.03115)。Leviathan 等人和 Chen 等人在 2023 年几乎同时把它推广成通用做法：拿一个小模型当草稿，逐个生成 γ 个 token，大模型把它们拼进一个批次一次前向，得到每个位置自己的分布，从第一个草稿 token 开始比，错一个就停[[1]](https://arxiv.org/abs/2211.17192)[[10]](https://arxiv.org/abs/2302.01318)。被接受的前缀加上大模型在出错位置自己采的那 1 个一起落地，所以一轮至少前进 1 个 token，最多前进 γ+1 个。
+论文里投机解码能快 2 到 3 倍，我在 CPU 上配出来却变慢了，所以先回到论文，看一轮投机到底做了什么。投机解码最早的形态是 Stern 等人的分块并行解码：模型额外长几个头，一次预测后面几个位置，再用主模型验，最长的一致前缀直接确认输出[[9]](https://arxiv.org/abs/1811.03115)。Leviathan 等人和 Chen 等人在 2023 年几乎同时把它推广成通用做法：拿一个小模型当草稿，逐个生成 γ 个 token，大模型把它们拼进一个批次一次前向，得到每个位置自己的分布，从第一个草稿 token 开始比，错一个就停[[1]](https://arxiv.org/abs/2211.17192)[[10]](https://arxiv.org/abs/2302.01318)。被接受的前缀加上大模型在出错位置自己采的那 1 个一并确认输出，所以一轮至少前进 1 个 token，最多前进 γ+1 个。
 
 llama.cpp 在 2023 年 9 月用一个示例程序做了第一版[[11]](https://github.com/ggml-org/llama.cpp/pull/2926)，2024 年 11 月加了更简单的 speculative-simple[[12]](https://github.com/ggml-org/llama.cpp/pull/10362)，随后把同一套逻辑接进 llama-server[[13]](https://github.com/ggml-org/llama.cpp/pull/10455)。
 
-speculative-simple 的主循环很短：草稿生成 k 个，拼成 [上一个 token, d1..dk] 交给目标，common_sampler_sample_and_accept_n 从左往右逐位采样比对，返回接受的 token 列表[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/examples/speculative-simple/speculative-simple.cpp)[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/sampling.cpp)。目标的 KV cache 里已经写进了 k+1 个位置，没被接受的那几个要用 llama_memory_seq_rm 删掉，下一轮从落地的最后一个 token 接着来。
+speculative-simple 的主循环很短：草稿生成 k 个，拼成 [上一个 token, d1..dk] 交给目标，common_sampler_sample_and_accept_n 从左往右逐位采样比对，返回接受的 token 列表[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/examples/speculative-simple/speculative-simple.cpp)[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/sampling.cpp)。目标的 KV cache 里已经写进了 k+1 个位置，没被接受的那几个要用 llama_memory_seq_rm 删掉，下一轮从确认输出的最后一个 token 接着来。
 
 ## 1.2 删不掉 KV 的模型要存检查点
 
@@ -40,7 +40,7 @@ server 侧同样的做法在 2026 年合入[[14]](https://github.com/ggml-org/ll
 
 温度 0 时目标在每个位置的分布是一个点，逐位比对等价于问草稿猜的是不是目标的 argmax，接受下来的序列和目标自己一步一步贪心解码得到的完全一样，Leviathan 等人称之为输出不变[[1]](https://arxiv.org/abs/2211.17192)。我把三对输出去掉 chat 模板标记和空白后逐字比对。Q8_0 目标配 Q4_0 草稿写代码，较短一方的 317 个字符全部一致，bf16 目标配 Q4_0 草稿是 300 个字符。改写任务上，ngram-cache 对不开投机是 1227 个字符。批量宽度不同时矩阵乘的累加顺序可能不同，理论上会有极少数位置因为浮点误差翻转，这三对里没遇到。test_spec.py 把这三对写成了回归用例。
 
-> 🔑 **本章要点**：一轮投机是草稿 k 次前向加目标 1 次 k+1 宽的前向，落地 1 到 k+1 个 token。没接受的位置靠 seq_rm 删，循环结构的模型改用检查点回滚。温度 0 时输出和不开投机逐字相同，本机三对输出都核对过。
+> 🔑 **本章要点**：一轮投机是草稿 k 次前向加目标 1 次 k+1 宽的前向，每轮产出 1 到 k+1 个 token。没接受的位置靠 seq_rm 删，循环结构的模型改用检查点回滚。温度 0 时输出和不开投机逐字相同，本机三对输出都核对过。
 
 # 第 2 章：CPU 上验证不白送
 
@@ -64,11 +64,11 @@ bf16 目标这条线噪声大：喂 1 个 44.7 ms，喂 5 个 38.8 ms，喂 17 �
 
 # 第 3 章：期望产出和回本条件
 
-## 3.1 每轮落地几个
+## 3.1 每轮产出几个 token
 
 ![每轮期望产出 E(α, γ)：α 不高时 γ 加了也白加](assets/13-speculative/fig-03.svg)
 
-设每个草稿 token 被接受的概率是 α，各位置独立同分布，草稿长度是 γ。Leviathan 等人的式 (1) 给出每轮期望落地的 token 数 E = (1 − α^(γ+1)) / (1 − α)，含目标在出错位置自己采的那 1 个[[1]](https://arxiv.org/abs/2211.17192)。α = 0.9、γ = 4 时 E = 4.10；γ 加到 16，E 涨到 8.33。α = 0.5 时 γ 从 4 加到 16，E 只从 1.94 涨到 2.00：前面猜错的概率太大，后面的位置几乎轮不到。
+设每个草稿 token 被接受的概率是 α，各位置独立同分布，草稿长度是 γ。Leviathan 等人的式 (1) 给出每轮期望产出的 token 数 E = (1 − α^(γ+1)) / (1 − α)，含目标在出错位置自己采的那 1 个[[1]](https://arxiv.org/abs/2211.17192)。α = 0.9、γ = 4 时 E = 4.10；γ 加到 16，E 涨到 8.33。α = 0.5 时 γ 从 4 加到 16，E 只从 1.94 涨到 2.00：前面猜错的概率太大，后面的位置几乎轮不到。
 
 α 在 llama.cpp 里不直接打印。speculative-simple 加 -v 后结尾有一行统计，里面的 #mean acc len 是每轮平均接受的草稿 token 数加 1，也就是 E 的实测值[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/speculative.md)[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/speculative.cpp)。spec_model.py 用二分法从 E 和 γ 反解 α，test_spec.py 核对了 α 从 0.3 到 0.95、γ 取 1、4、16 时往返误差在 1e-6 以内。综述里把这个量叫平均接受长度，是比较不同草稿方法时最常用的指标[[16]](https://arxiv.org/abs/2401.07851)。
 
@@ -106,13 +106,13 @@ Q8_0 配 Q4_0、k = 4 的三轮是 0.58、0.64、0.64 倍，基线在 46.5 到 5
 
 > 🔑 **本章要点**：Q8_0 目标配 Q4_0 草稿，同一轮交替跑稳定在 0.58 到 0.64 倍；同一个草稿配 bf16 目标，后两轮 1.26 和 1.23 倍。用实测 v(k) 的预测和实测只差几个百分点。比较快慢要和基线交替跑，按同一轮算比值。
 
-# 第 5 章：每轮的时间和草稿怎么选
+# 第 5 章：每轮耗时与草稿选择
 
 ## 5.1 草稿随 k 线性涨，验证比 bench 还贵
 
 ![每轮的时间去哪了：草稿随 k 线性涨，验证比 bench 还贵](assets/13-speculative/fig-06.svg)
 
-统计行里有 #calls(b,g,a) 和 dur(b,g,a)，g 是草稿生成的调用次数和总耗时[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/speculative.cpp)。用总耗时除以草稿调用次数，得到每轮的平均账。Q8_0 目标配 Q4_0 草稿写代码，k = 1 时一轮 58.8 ms，草稿 14.5 ms。k = 4 时一轮 121.5 ms，草稿 50.8 ms。k = 16 时一轮 362.3 ms，草稿 215.8 ms，落地 7.28 个 token，摊下来每个 token 49.8 ms，比不开投机的 21.6 ms 慢一倍多。
+统计行里有 #calls(b,g,a) 和 dur(b,g,a)，g 是草稿生成的调用次数和总耗时[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/speculative.cpp)。用总耗时除以草稿调用次数，得到每轮的平均账。Q8_0 目标配 Q4_0 草稿写代码，k = 1 时一轮 58.8 ms，草稿 14.5 ms。k = 4 时一轮 121.5 ms，草稿 50.8 ms。k = 16 时一轮 362.3 ms，草稿 215.8 ms，产出 7.28 个 token，摊下来每个 token 49.8 ms，比不开投机的 21.6 ms 慢一倍多。
 
 草稿这段和 k 成正比，每个 token 13 到 15 ms，和 Q4_0 单 token 前向的 13.0 ms 相当。扣掉草稿剩下的部分是目标验证、采样、取 logits、seq_rm 和循环本身：k = 4 时 70.7 ms，llama-bench 测的喂 5 个 token 只要 30.1 ms；k = 16 时 146.5 ms，bench 喂 17 个是 60.9 ms。多出来的四十到八十多毫秒不在矩阵乘里，逐位采样要对每个位置跑一遍采样器链，词表 15 万，这部分 bench 测不到。
 
@@ -162,7 +162,7 @@ p_min 再高就开始亏：code 在 0.9 时接受率 100%，平均接受长度�
 
 ![温度大于 0：逐位比对亏接受率，拒绝采样补回来](assets/13-speculative/fig-10.svg)
 
-温度大于 0 时目标的分布不再是一个点。逐位比对的做法是草稿取自己的 argmax，目标在这个位置按温度采样一个 token，相同才接受，接受率是目标在草稿 argmax 上的概率。Leviathan 等人和 Chen 等人给的是另一种验证：草稿按自己的分布 q 采样出 x，目标的分布是 p，以 min(1, p(x)/q(x)) 的概率接受；拒绝时从 max(0, p − q) 归一化后的残差里重采一个[[1]](https://arxiv.org/abs/2211.17192)[[10]](https://arxiv.org/abs/2302.01318)。这样落地的 token 严格服从 p，期望接受率是 Σ min(p, q)，也就是两个分布重合的面积。
+温度大于 0 时目标的分布不再是一个点。逐位比对的做法是草稿取自己的 argmax，目标在这个位置按温度采样一个 token，相同才接受，接受率是目标在草稿 argmax 上的概率。Leviathan 等人和 Chen 等人给的是另一种验证：草稿按自己的分布 q 采样出 x，目标的分布是 p，以 min(1, p(x)/q(x)) 的概率接受；拒绝时从 max(0, p − q) 归一化后的残差里重采一个[[1]](https://arxiv.org/abs/2211.17192)[[10]](https://arxiv.org/abs/2302.01318)。这样最终采纳的 token 严格服从 p，期望接受率是 Σ min(p, q)，也就是两个分布重合的面积。
 
 llama.cpp 的实现在 common_sampler_sample_and_accept_n_rejection。x 在 q 里的概率大于 0，且 p(x) ≥ q(x) 或均匀随机数小于 p(x)/q(x) 时接受。残差取 max(0, p − q)，不在 q 里的 token 保留完整的 p。有语法约束时，先用语法屏蔽 p，再重新归一化[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/sampling.cpp)。源码注释写的是它严格保持目标分布，而且草稿采样而非取 argmax 时比逐位比对接受得多。这套路径在 2026 年随 PR #27694 合入，同时让 draft-simple 和 MTP 的草稿改成按分布采样[[4]](https://github.com/ggml-org/llama.cpp/pull/27694)。
 
@@ -262,13 +262,13 @@ EAGLE-3 改成融合多层特征、训练时模拟多步推理，报最高 6.5 �
 
 DFlash 用块扩散的小模型一次前向出整块草稿，不再逐个生成，报 6 倍以上、比 EAGLE-3 高 2.5 倍[[45]](https://arxiv.org/abs/2602.06036)[[46]](https://github.com/ggml-org/llama.cpp/pull/22105)。DSpark 在 DFlash 上加了马尔可夫头和置信度早停，报比 MTP-1 快 60% 到 85%；llama.cpp 的 draft-dspark 只支持 Qwen3 骨干，p_min 大于 0 时改用模型输出的置信度判断早停[[47]](https://arxiv.org/abs/2607.05147)[[48]](https://github.com/ggml-org/llama.cpp/pull/25173)。第三类是第 8 章的 n-gram 和 lookahead，不要任何额外权重。
 
-## 10.4 这些数字怎么读
+## 10.4 论文倍数的适用边界
 
 上面的倍数都来自 GPU，批量多为 1，草稿和目标的体量差十倍以上，没有一个在本机实测。SPEED-Bench 的作者统一测过各类方法，发现合成输入会高估吞吐，最优草稿长度随批量变[[49]](https://arxiv.org/abs/2604.09557)；llama.cpp 把它接进了 server-bench[[50]](https://github.com/ggml-org/llama.cpp/pull/23869)。它要起 llama-server，本篇没有跑。我的读法是先按第 3 章的公式用自己机器上的 c 和 v(k) 算一遍，论文的 α 可以参考，倍数不能照搬。
 
 > 🔑 **本章要点**：草稿有三类来源：独立小模型、挂在目标上的头（EAGLE-3、MTP、DFlash、DSpark）、不要模型的 n-gram 和 lookahead。论文报 2 到 6 倍，都在 GPU、批量 1、体量差十倍以上的条件下，本机未测。
 
-# 第 11 章：怎么配与上线清单
+# 第 11 章：配置与上线清单
 
 ## 11.1 按场景配
 

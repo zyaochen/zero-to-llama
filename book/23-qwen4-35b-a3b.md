@@ -1,10 +1,10 @@
 # LCPP-23｜实战｜一张卡跑 Qwen4-35B-A3B：源码管线、PLE 懒加载、并排 QSA 索引与量化分账
 
-> **主张（一句话结论）**：在 llama.cpp `master` `5303dd9`（稳定版 `v1.1.1` / 滚动构建 `b13171`，PR `#33626` 最早包含构建 `b12969`）上单卡跑 Qwen4-35B-A3B，成败全在两把剪刀：第一把用默认的 `--lazy-mode auto`（且绝不加 `--no-mmap`）把 10.73–20.27 GiB 的 PLE n-gram 分片留在 NVMe 磁盘按需 mmap，把常驻显存从 32–55 GiB 压到 22.04 GiB 起步；第二把用 `-fa on -ctk q8_0 -ctv q8_0`（显存紧时 `q4_0`）把 llama.cpp 独有的 `raw|pooled` 256 维并排 QSA Indexer 缓存从 F16 的 25.00 KiB/tok 压到 13.281 或 7.031 KiB/tok。按 `common/hybrid_ledger.py` 离线推算，32 GB 单卡（RTX 5090）可全上卡并开出 462.6K–874.0K 上下文，48 GB 与 96 GB 单卡可直达 1,048,576 token 满窗，而 24 GB 单卡因固定项 23.10 GiB 越过 23.00 GiB 预算，必须用 `-ot` 把后 8–16 层路由专家放到 CPU 并以 `llama-fit-params -fitp on` 上机收口。
+> **主张（一句话结论）**：在 llama.cpp `master` `5303dd9`（稳定版 `v1.1.1`、滚动构建 `b13171`，PR `#33626` 最早包含构建 `b12969`）上单卡跑 Qwen4-35B-A3B，成败全在两把剪刀：第一把用默认的 `--lazy-mode auto`（且绝不加 `--no-mmap`）把 10.73–20.27 GiB 的 PLE n-gram 分片留在 NVMe 磁盘按需 mmap，把常驻显存从 32–55 GiB 压到 22.04 GiB 起步；第二把用 `-fa on -ctk q8_0 -ctv q8_0`（显存紧时 `q4_0`）把 llama.cpp 独有的 `raw|pooled` 256 维并排 QSA Indexer 缓存从 F16 的 25.00 KiB/tok 压到 13.281 或 7.031 KiB/tok。按 `common/hybrid_ledger.py` 离线推算，32 GB 单卡（RTX 5090）可全上卡并开出 462.6K–874.0K 上下文，48 GB 与 96 GB 单卡可直达 1,048,576 token 满窗，而 24 GB 单卡因固定项 23.10 GiB 越过 23.00 GiB 预算，必须用 `-ot` 把后 8–16 层路由专家放到 CPU 并以 `llama-fit-params -fitp on` 上机收口。
 >
-> **阅读地图**：第 1 章对标 LCPP-22 认清 Qwen4-35B-A3B 的 40 层混合几何、版本地板（`b12969` / `v1.1.1`）以及截至 2026-12-11 已合入与仍 Open 的 3 项 PR 边界；第 2 章走读 `conversion/qwen4exp.py`、`src/models/qwen4exp.cpp`、`src/llama-memory-hybrid-idx.cpp` 与 `src/llama-model.cpp`，拆清流式 PLE 转换、4 GiB 懒加载机制、signed square root 扩张短卷积与 `raw|pooled` 并排索引；第 3 章分开算清主 KV、并排 Indexer 与 62.8125 MiB/槽的 F32 GDN 循环状态，并与 vLLM / SGLang 横向比对 1M 上下文体积；第 4 章核对 `unsloth` 2-shard 与 `ggml-org` 3-shard 的实测字节与混搭策略；第 5 章给出 24 / 32 / 48 / 96 GB 四档单卡的 8 行逐项堆叠与 24 GB 卡 `-ot` 精确切层推导（0.455 GiB/层）；第 6 章拆解已合入主干的 `graph_mtp` 四路 HC 草稿图与未合入的 DFlash2 PR `#33695` 现状；第 7 章讲清为什么 MoE 不能套用稠密整文件带宽公式，并按约 3B 激活字节给出四类本地硬件的理论带宽上限；第 8 章展开 `--jinja` 聊天模板、四档 `reasoning_effort`、官方两套采样参数及图像/长视频多模态输入；第 9 章收拢四档启动脚本、`-v` 启动日志 7 行必查清单、7 类高频排障表、诚实清单与参考文献。
+> **阅读地图**：第 1 章对标 LCPP-22 认清 Qwen4-35B-A3B 的 40 层混合几何、版本地板（`b12969` / `v1.1.1`）以及截至 2026-12-11 已合入与仍 Open 的 3 项 PR 边界；第 2 章走读 `conversion/qwen4exp.py`、`src/models/qwen4exp.cpp`、`src/llama-memory-hybrid-idx.cpp` 与 `src/llama-model.cpp`，拆清流式 PLE 转换、4 GiB 懒加载机制、signed square root 扩张短卷积与 `raw|pooled` 并排索引；第 3 章分开算清主 KV、并排 Indexer 与 62.8125 MiB/槽的 F32 GDN 循环状态，并与 vLLM / SGLang 横向比对 1M 上下文体积；第 4 章核对 `unsloth` 2-shard 与 `ggml-org` 3-shard 的实测字节与混搭策略；第 5 章给出 24 / 32 / 48 / 96 GB 四档单卡的 8 行逐项堆叠与 24 GB 卡 `-ot` 精确切层推导（0.455 GiB/层）；第 6 章拆解已合入主干的 `graph_mtp` 四路 HC 草稿图与未合入的 DFlash2 PR `#33695` 现状；第 7 章讲清为什么 MoE 不能套用稠密整文件带宽公式，并按约 3B 激活字节给出四类本地硬件的理论带宽上限；第 8 章展开 `--jinja` 聊天模板、四档 `reasoning_effort`、官方两套采样参数以及图像与长视频多模态输入；第 9 章收拢四档启动脚本、`-v` 启动日志 7 行必查清单、7 类高频排障表、适用边界与参考文献。
 >
-> **配套代码**：[23-qwen4-35b-a3b](../23-qwen4-35b-a3b)（含 `plan.py`、`test_plan.py`、`run_32g.sh`、`run_24g.sh`） · [共享账本](../common/hybrid_ledger.py) · [Colab Notebook](../colab/23-qwen4-35b-a3b.ipynb)
+> **配套代码**：[23-qwen4-35b-a3b](../23-qwen4-35b-a3b)（含 `plan.py`、`test_plan.py`、`run_32g.sh`、`run_24g.sh`）；[共享账本](../common/hybrid_ledger.py)；[Colab Notebook](../colab/23-qwen4-35b-a3b.ipynb)
 
 ---
 
@@ -57,7 +57,7 @@ llama.cpp 对 Qwen4 的支持由 PR `#33626`（`model: qwen4`，2026-12-03 18:18
 
 # 第 2 章 源码走读：`qwen4exp.cpp`、`llama-memory-hybrid-idx.cpp` 与 `conversion/qwen4exp.py`
 
-想把 Qwen4-35B-A3B 在单卡上调顺，只背命令行标志不够——你得知道 `--no-mmap` 为什么会突然吃光 20 GiB 内存、为什么 llama.cpp 的 Indexer 缓存比 vLLM/SGLang 胖出 16 倍、为什么 GGUF 里找不到独立的 `nextn_fc_embedding` 张量。把 `conversion/qwen4exp.py`、`src/llama-model.cpp`、`src/models/qwen4exp.cpp` 和 `src/llama-memory-hybrid-idx.cpp` 四段源码连成一条线，这些疑问一次落地。
+想把 Qwen4-35B-A3B 在单卡上调顺，只背命令行标志不够——你得知道 `--no-mmap` 为什么会突然吃光 20 GiB 内存、为什么 llama.cpp 的 Indexer 缓存比 vLLM/SGLang 胖出 16 倍、为什么 GGUF 里找不到独立的 `nextn_fc_embedding` 张量。把 `conversion/qwen4exp.py`、`src/llama-model.cpp`、`src/models/qwen4exp.cpp` 和 `src/llama-memory-hybrid-idx.cpp` 四段源码连成一条线，这些疑问就能一次理清。
 
 ![llama.cpp qwen4exp 四层管线：流式 PLE、4 GiB 懒加载与并排索引](assets/23-qwen4-35b-a3b/fig-05.svg)
 
@@ -67,8 +67,8 @@ Hugging Face 原始 BF16 检查点里，PLE 表被拆成多个 `.ngram_embedding
 
 1. **`gguf.LazyChunkedTensor` 流式逐片写出（L229–275）**：`_place_ple_shard()` 收集完所有 `split_ngram_parts` 分片句柄后，并不立刻读取数据，而是包装成一个 `LazyChunkedTensor` 对象作为 `per_layer_token_embd.weight` 交给 `gguf_writer`，写出时每次只在内存里常驻**一个 shard**。如果是 FP8 源表且命中 `_fp8_e4m3_preserved`，原样以 `uint8` 字节流写出并附带单元素 F32 张量 `per_layer_token_embd.scale`；其他量化类型则在流式读取时直接把 `weight_scale` 折进去。
 2. **4 组共享同一输入的投影在转换期预合并（L220–225）**：`_SHARED_INPUT_MERGES` 把运行时读取同一激活张量的成对线性层直接拼成单个 `[a | b]` 权重，减少推理时的 kernel 发射与激活重复读取：
-   - 全 40 层：`HC_ATTN_DOWN` + `HC_ATTN_INJECT` → `HC_ATTN_DOWN_INJECT`；`HC_FFN_DOWN` + `HC_FFN_INJECT` → `HC_FFN_DOWN_INJECT`；
-   - 30 层 GDN：`ATTN_QKV` + `ATTN_GATE` → `ATTN_QKV_GATE`；`SSM_BETA` + `SSM_ALPHA` → `SSM_BETA_ALPHA_CAT`。
+   - 全 40 层：`HC_ATTN_DOWN` 与 `HC_ATTN_INJECT` 合并为 `HC_ATTN_DOWN_INJECT`；`HC_FFN_DOWN` 与 `HC_FFN_INJECT` 合并为 `HC_FFN_DOWN_INJECT`；
+   - 30 层 GDN：`ATTN_QKV` 与 `ATTN_GATE` 合并为 `ATTN_QKV_GATE`；`SSM_BETA` 与 `SSM_ALPHA` 合并为 `SSM_BETA_ALPHA_CAT`。
 3. **MTP 投影预拼接与 QSA Indexer QK 拆分（L190–214）**：
    - 把 `nextn_fc_embedding.weight` 与 `nextn_fc_hidden.weight` 按列拼成单一的 `NEXTN_EH_PROJ`，方便第 6 章 `graph_mtp` 用单次矩阵乘同时算完 `fc_embedding(e) + fc_hidden(h_s)`；
    - 把源仓库里合在一起的 `.indexer.index_qk_proj.weight` 拆回独立的 `INDEXER_Q_PROJ` 和 `INDEXER_K_PROJ`；
@@ -92,7 +92,7 @@ GGUF 文件落盘后，`llama-server` 怎么做到既不把 10.73–20.27 GiB �
    - 注意一个极易在复现时写错的非线性：门控之前对 $s$ 做 **带符号平方根** $\text{gate} = \sigma(\text{sgn}(s) \cdot \sqrt{\max(|s|, 10^{-6})})$，再把 `value` 沿 4 路广播后乘以 `gate`。
 3. **扩张因果深度可分离卷积（L1599–1639）**：门控后的 `[8192, T]` 再做一次分组 RMSNorm，然后进 `kernel = 4`、`dilation = ngram_size = 3` 的因果深度卷积，每条序列需要维护 `hist = (4 - 1) × 3 = 9` 步历史状态（通过 `build_conv_state_at()` 拼接上一 ubatch 尾部，确保分块 prefill 与单次 prefill 数值完全等价）。在支持融合算子的后端上直接调 `ggml_conv_2d_dw_direct` 一条算子完成；不支持的后端自动回退到 `ggml_im2col + ggml_mul_mat`，最后过 `ggml_silu` 写回四路残差。
 
-## 2.4 `llama-memory-hybrid-idx.cpp`：为什么 Indexer 必须并排存 `raw | pooled`
+## 2.4 `llama-memory-hybrid-idx.cpp`：Indexer 并排存储 `raw | pooled` 的原因
 
 这是 llama.cpp 与 vLLM/SGLang 差距最大的一处底层设计。看 `src/models/qwen4exp.cpp`（L82–84、L895–1010）与 `src/llama-memory-hybrid-idx.cpp`（L52–66、L254–296、L619–700） [[3]](https://github.com/ggml-org/llama.cpp/blob/5303dd9/src/models/qwen4exp.cpp) [[4]](https://github.com/ggml-org/llama.cpp/blob/5303dd9/src/llama-memory-hybrid-idx.cpp)：
 
@@ -103,7 +103,7 @@ GGUF 文件落盘后，`llama-server` 怎么做到既不把 10.73–20.27 GiB �
   3. 打分阶段只读所有完整块的 `pooled` 半区，由 `ggml_lightning_indexer` 算出所有块的分数并取 top-512 块（`512 × 4 = 2,048` token），再强制拼上尚未凑满 4 token 的末尾 `kpool - 1 = 3` 个 `tail_idxs`（所以单步最多选出 `n_sel = 2,051` 个位置进稀疏注意力）。
 - **状态持久化的向后兼容设计（L254–296）**：在 `state_write()` 保存会话快照到磁盘时，代码特意把 Indexer 段（标记 `[TAG_HYBRID_IDX_STATE]`）放在文件最末尾作为纯后缀；`state_read()` 恢复时如果半途失败，会显式清空三条缓存（主注意力、GDN 循环、Indexer），避免出现“主 KV 是新状态、Indexer 是旧垃圾”的半损坏上下文。
 
-> **回到主线**：读完这四段源码，部署 Qwen4 的全部工程动作就不再是黑盒——`--no-mmap` 会静默关掉 4 GiB PLE 懒加载、`raw|pooled` 并排布局是为了保住 llama.cpp 灵活的增量前缀编辑与状态快照，而把 `type_k` 压成 `q8_0`/`q4_0` 是收紧这套并排缓存体积的唯一直接杠杆。
+> **回到主线**：读完这四段源码，部署 Qwen4 的全部工程动作就不再是黑盒——`--no-mmap` 会静默关掉 4 GiB PLE 懒加载、`raw|pooled` 并排布局是为了保住 llama.cpp 灵活的增量前缀编辑与状态快照，而把 `type_k` 压成 `q8_0` 或 `q4_0` 是收紧这套并排缓存体积的唯一直接杠杆。
 
 ---
 
@@ -158,13 +158,13 @@ GGUF 文件落盘后，`llama-server` 怎么做到既不把 10.73–20.27 GiB �
 | `-np 2`，开 `--draft-max 3`（MTP） | 62.8125 MiB | × 8 | **0.491 GiB** |
 | `-np 4`，开 `--draft-max 3`（MTP） | 62.8125 MiB | × 16 | **0.981 GiB** |
 
-相比 LCPP-22 的 Qwen3.8-27B（单槽 149.63 MiB、开 `mtp=3` 占 0.584 GiB），Qwen4-35B-A3B 的循环态还不到前者一半，在单槽个人/工作站部署里几乎不构成瓶颈。
+相比 LCPP-22 的 Qwen3.8-27B（单槽 149.63 MiB、开 `mtp=3` 占 0.584 GiB），Qwen4-35B-A3B 的循环态还不到前者一半，在单槽个人或工作站部署里几乎不构成瓶颈。
 
 ## 3.4 硬前提：量化 KV 必须配 `-fa on`
 
 与 LCPP-22 §6.4 相同，llama.cpp 中启用量化 V 缓存（`-ctv q8_0` 或 `-ctv q4_0`）**必须同时打开 Flash Attention（`-fa on`）**。忘了 `-fa on` 时，要么启动直接报错拒绝量化 V 缓存，要么被迫退回 F16，整本长上下文显存账立刻失效。所以本章全部脚本都把 `-fa on` 作为固定标配写死。
 
-> **回到主线**：算清“主 KV + 1/4 体积的并排 Indexer + 62.8125 MiB/槽循环态”三笔账后，`-fa on -ctk q8_0 -ctv q8_0`（13.281 KiB/tok）成为 32–96 GB 单卡默认甜点，`-ctk q4_0 -ctv q4_0`（7.031 KiB/tok）则是 24 GB 卡与 32 GB 逼近 1M 的兜底抓手。
+> **回到主线**：算清“主 KV + 1/4 体积的并排 Indexer + 62.8125 MiB/槽循环态”三笔账后，`-fa on -ctk q8_0 -ctv q8_0`（13.281 KiB/tok）成为 32–96 GB 单卡默认甜点，`-ctk q4_0 -ctv q4_0`（7.031 KiB/tok）则是 24 GB 卡与 32 GB 卡逼近 1M 上下文时的压缩选项。
 
 ---
 
@@ -219,7 +219,7 @@ hf download ggml-org/Qwen4-35B-A3B-GGUF \
 
 # 第 5 章 四档单卡精准堆叠：24 / 32 / 48 / 96 GB 逐项拆账与 `-ot` 切层公式
 
-现在把第 3 章的缓存单价和第 4 章的权重字节喂进 `common/hybrid_ledger.py` 与 `23-qwen4-35b-a3b/plan.py`，逐张卡核出常驻显存堆叠和最长上下文。统一预算模型沿用 LCPP-22：可用预算 = 显卡标称 GiB - 1.0 GiB（留给桌面/驱动余量），固定开销保守预估 `compute buffer = 0.500 GiB`、CUDA 上下文 = 0.500 GiB；全部为**上机前字节推算**，实际开机仍须用 `llama-fit-params -fitp on` 校准。
+现在把第 3 章的缓存单价和第 4 章的权重字节喂进 `common/hybrid_ledger.py` 与 `23-qwen4-35b-a3b/plan.py`，逐张卡核出常驻显存堆叠和最长上下文。统一预算模型沿用 LCPP-22：可用预算 = 显卡标称 GiB - 1.0 GiB（留给桌面与驱动余量），固定开销保守预估 `compute buffer = 0.500 GiB`、CUDA 上下文 = 0.500 GiB；全部为**上机前字节推算**，实际开机仍须用 `llama-fit-params -fitp on` 校准。
 
 ![按 24 / 32 / 96 GB 显存分三档：PLE 走磁盘 mmap，专家与 KV 按显存留边](assets/23-qwen4-35b-a3b/fig-04.svg)
 
@@ -251,7 +251,7 @@ hf download ggml-org/Qwen4-35B-A3B-GGUF \
 | 6. CUDA 上下文（保守假设） | 0.500 GiB | 0.500 GiB | 0.500 GiB |
 | 7. `mmproj-BF16` 视觉塔 | 0.841 GiB | 0.841 GiB | 0 |
 | 8. `mtp-Qwen4-35B-A3B-Q4_0` 独立投机头 | 1.013 GiB | 1.013 GiB | 0 |
-| **常驻显存合计 / 预算 31.00 GiB** | **25.97 GiB（余 5.03 GiB）** | **26.90 GiB（余 4.10 GiB）** | **23.93 GiB（余 7.07 GiB）** |
+| **常驻显存合计（预算 31.00 GiB）** | **25.97 GiB（余 5.03 GiB）** | **26.90 GiB（余 4.10 GiB）** | **23.93 GiB（余 7.07 GiB）** |
 | **NVMe 磁盘 PLE（`--lazy-mode auto`）** | 10.73 GiB | 10.73 GiB | 10.73 GiB |
 
 日常 64K 下还有 **5.03 GiB** 充裕余量——想换精度更高的 `UD-Q4_K_XL`（主干 23.021 GiB，64K 全功能合计 26.95 GiB，最长上下文 385.0K）或开 `-np 2` 双并发都游刃有余。
@@ -276,7 +276,7 @@ hf download ggml-org/Qwen4-35B-A3B-GGUF \
 - **保守切法（`run_24g.sh` 默认，卸后 16 层 `blk.(2[4-9]|3[0-9])`）**：腾出 $16 \times 0.455 \approx \mathbf{7.28\text{ GiB}}$，常驻降到约 15.82 GiB，哪怕驱动开销偏高或要挂 `mmproj` 也不会 OOM；
 - **最省心的上机定稿法**：不要靠肉眼猜切 8 层还是 12 层，上机第一步直接跑 **`llama-fit-params -fitp on`**，让 llama.cpp 读取本机真实剩余显存自动算出一份最优 `-ot` 正则，再回填进你的 `run_24g.sh`。
 
-> **回到主线**：用 `hybrid_ledger.py` 拉完四档单卡的 8 行堆叠，结论一清二楚——32 GB 卡全上卡全功能开 64K–874K，48/96 GB 卡轻松拉满 1M，24 GB 卡按每层 0.455 GiB 精确切掉后 8–16 层路由专家即可稳稳落地。
+> **回到主线**：用 `hybrid_ledger.py` 拉完四档单卡的 8 行堆叠，结论一清二楚——32 GB 卡全上卡全功能开 64K–874K，48/96 GB 卡轻松拉满 1M，24 GB 卡按每层 0.455 GiB 精确切掉后 8–16 层路由专家即可稳妥运行。
 
 ---
 
@@ -284,14 +284,14 @@ hf download ggml-org/Qwen4-35B-A3B-GGUF \
 
 Qwen4-35B-A3B 自带 1 层全注意力 MTP 投机头，和 LCPP-22 里 Qwen3.8-27B 相同，**不开投机解码等于白白浪费了模型自带的加速杠杆**。不同的是，llama.cpp 在 Qwen4 上已经把 `graph_mtp` 完整合进了主干（`b12969+`），而且采用了独立的 sidecar 文件加载方式。
 
-## 6.1 `graph_mtp` 源码怎么吃下 8192 维四路 HC 隐状态
+## 6.1 `graph_mtp` 处理 8192 维四路 HC 隐状态的流程
 
 看 `src/models/qwen4exp.cpp`（L591–684）的 `llama_model_qwen4exp::graph_mtp` 实现 [[3]](https://github.com/ggml-org/llama.cpp/blob/5303dd9/src/models/qwen4exp.cpp)：
 
 1. **校验与输入（L593–625）**：断言 `n_layer_nextn == 1` 且 `n_embd_out() == n_embd * hc = 8192`。每次草稿步同时接收目标模型（或上一草稿步）吐出的四路 HC 隐状态 `h`（`[8192, T]`）与候选 token 的嵌入 `tok_embd`（`[2048, T]`）。
 2. **四路共享单发矩阵乘融合（L643–655）**：分别对 `h` 做 `hnorm` 折成 `[2048, 4, T]`、对 `tok_embd` 做 `enorm` 后沿第 1 维复制 4 份成 `[2048, 4, T]`，按第 0 维拼成 `[4096, 4, T]`，展平为 **`[4096, 4·T]`** 后过第 2 章转换期拼好的单块权重 `layer.nextn.eh_proj`——用一次大矩阵乘替代 `n_tokens` 次零碎小矩阵乘，产出 `[2048, 4, T]` 的四路草稿残差 `res_hc`。
-3. **带 QSA 索引器的单层全注意 + MoE（L633–665）**：如果主模型启用了 QSA `kpool`，草稿图同步断言 `get_idx()->get_n_kv() == get_attn()->get_n_kv()` 并构造 `inp_kpool`，再依次过 `build_hc_mix` → `build_layer_attn` → `build_hc_combine` 与 FFN。
-4. **双输出闭环（L668–684）**：把四路残差展平存成 `res->t_h_nextn` 供下一步草稿继续迭代（`--draft-max 3` 连续跑 3 步），同时经 `hc_head` 压回 2048 维送入共享 `model.output` 出草稿 logits。
+3. **带 QSA 索引器的单层全注意 + MoE（L633–665）**：如果主模型启用了 QSA `kpool`，草稿图同步断言 `get_idx()->get_n_kv() == get_attn()->get_n_kv()` 并构造 `inp_kpool`，再依次经过 `build_hc_mix`、`build_layer_attn`、`build_hc_combine` 与 FFN。
+4. **双输出递推（L668–684）**：把四路残差展平存成 `res->t_h_nextn` 供下一步草稿继续迭代（`--draft-max 3` 连续跑 3 步），同时经 `hc_head` 压回 2048 维送入共享 `model.output` 出草稿 logits。
 
 ## 6.2 三档 MTP sidecar 选型与循环态快照账
 
@@ -301,7 +301,7 @@ Qwen4-35B-A3B 自带 1 层全注意力 MTP 投机头，和 LCPP-22 里 Qwen3.8-2
 |---|---|---|---|
 | `mtp-Qwen4-35B-A3B-Q4_0.gguf` | **1.013 GiB（约 1.01 GiB）** | `UD-Q4_K_M` / `UD-Q4_K_XL`（32 GB 卡） | 体积最小，叠加 4 槽循环态共增 1.20 GiB |
 | `mtp-Qwen4-35B-A3B-Q8_0.gguf` | **1.869 GiB（约 1.87 GiB）** | `UD-Q6_K` / `Q8_0`（48 GB / 96 GB 卡） | 精度更贴近原头，接受率损失小 |
-| `mtp-Qwen4-35B-A3B-BF16.gguf` | **3.505 GiB** | 96 GB 卡科研/精度对齐对照 | 体积偏大，常规部署选 `Q8_0` 即可 |
+| `mtp-Qwen4-35B-A3B-BF16.gguf` | **3.505 GiB** | 96 GB 卡科研与精度对齐对照 | 体积偏大，常规部署选 `Q8_0` 即可 |
 
 再次提醒状态账：设 `--draft-max 3` 时，GDN 循环状态必须为每个并发槽保留 `3 + 1 = 4` 份快照（单槽从 62.8125 MiB 涨到 **251.25 MiB**，约 0.245 GiB），以确保任意一个草稿位被目标模型拒绝时，GDN 矩阵能够无损回滚到最后一个被接受 token 的精确状态。**我们不在这里编造 `graph_mtp` 在 llama.cpp 上的固定加速倍数**——不同量化、不同任务（代码补全 vs 创意写作）的接受率差异显著，请以第 9 章冒烟验收中本机实测的接受长度为准。
 
@@ -315,17 +315,17 @@ PR `#33695` 描述中贴出的初步实测很能说明 DFlash2 的脾气：在**
 
 ---
 
-# 第 7 章 MoE 的 decode 速度账：为什么不能用整文件除以带宽
+# 第 7 章 MoE 的 decode 速度账：按激活字节估算而非整文件
 
-在 LCPP-22 里，稠密 27B 模型的单流 decode 速度上限算起来很直接：每吐 1 个 token 要把整个 15–16 GiB 权重文件从显存读一遍，拿硬件带宽除以权重文件大小就是第一性原理天花板。但到了 Qwen4-35B-A3B，如果你把同样的公式套到 `common/hybrid_ledger.py` 上，代码里的 `tg_bound()` 会直接对你抛 `ValueError`——**这正是我们刻意写下的防错护栏**。
+在 LCPP-22 里，稠密 27B 模型的单流 decode 速度上限算起来很直接：每吐 1 个 token 要把整个 15–16 GiB 权重文件从显存读一遍，拿硬件带宽除以权重文件大小就是第一性原理天花板。但到了 Qwen4-35B-A3B，如果你把同样的公式套到 `common/hybrid_ledger.py` 上，代码里的 `tg_bound()` 会直接对你抛 `ValueError`——**这正是我们刻意写下的防错校验**。
 
-## 7.1 为什么整文件除以带宽会错出 11 倍
+## 7.1 整文件除以带宽偏差 11 倍的原因
 
 Qwen4-35B-A3B 的 `UD-Q4_K_M` 常驻主干是 **22.04 GiB**（含 PLE 总文件 32.77 GiB），但每解码 1 个 token，每层 256 个路由专家里**只激活 top-8 个**（加上 1 个共享专家，合计每层只读 9/257 ≈ 3.5% 的专家权重）：
 
 - 40 层激活专家参数：$40 \times (8 + 1) \times 3 \times 2048 \times 512 \approx \mathbf{1.13\text{B}}$；
 - 加上常驻每步都算的 30 层 GDN、10 层 QSA、40 层 HC 与归一化、主词表 `lm_head`（248,320 × 2048 ≈ 0.51B），单步激活参数合计约 **~3B**（其中 `lm_head`、GDN、QSA 等非专家权重通常保留更高精度，如 Q6_K/Q8_0/BF16）；
-- 因此单步实际从显存读取的权重字节不是 22.04 GiB，而是估算约 **2.0 GB（`UD-Q4_K_M`）**、**2.7 GB（`UD-Q6_K`）** 或 **3.4 GB（`Q8_0`）**——比整文件小了近 **11 倍**！
+- 因此单步实际从显存读取的权重字节远小于 22.04 GiB，估算仅约 **2.0 GB（`UD-Q4_K_M`）**、**2.7 GB（`UD-Q6_K`）** 或 **3.4 GB（`Q8_0`）**——比整文件小了近 **11 倍**！
 
 ## 7.2 四类本地硬件的单流 decode 理论带宽天花板（估算，非实测）
 
@@ -333,14 +333,14 @@ Qwen4-35B-A3B 的 `UD-Q4_K_M` 常驻主干是 **22.04 GiB**（含 PLE 总文件 
 
 ![按 3B 激活（约 2.0 GB/步）估算，UD-Q4_K_M 带宽上限从 45 到 896 tok/s](assets/23-qwen4-35b-a3b/fig-07.svg)
 
-| 硬件平台 | 标称显存/内存带宽 | `UD-Q4_K_M` (~2.0 GB/步) 理论上限 | `UD-Q6_K` (~2.7 GB/步) 理论上限 | `Q8_0` (~3.4 GB/步) 理论上限 |
+| 硬件平台 | 标称显存或内存带宽 | `UD-Q4_K_M` (~2.0 GB/步) 理论上限 | `UD-Q6_K` (~2.7 GB/步) 理论上限 | `Q8_0` (~3.4 GB/步) 理论上限 |
 |---|---|---|---|---|
 | RTX 5090 / RTX PRO 6000 (GDDR7) | **1,792 GB/s** | **896 tok/s** | 664 tok/s | 527 tok/s |
 | RTX 4090 24G (GDDR6X，未扣 `-ot` 惩罚) | **1,008 GB/s** | **504 tok/s** | 373 tok/s | 296 tok/s |
 | Apple M4 Max 统一内存 | **546 GB/s** | **273 tok/s** | 202 tok/s | 161 tok/s |
 | 双通道 DDR5 CPU（约 90 GB/s） | **90 GB/s** | **45 tok/s** | 33 tok/s | 26 tok/s |
 
-## 7.3 为什么实测速度一定会从天花板往下打折
+## 7.3 实测速度低于理论带宽上限的四项原因
 
 在 LCPP-22 的稠密 27B 上，短上下文单流 decode 往往能吃到标称带宽的 70%–85%；但在 Qwen4-35B-A3B 这类细粒度 MoE + 混合注意力 + 磁盘 PLE 上，**实测往往只会落到理论带宽天花板的 30%–60%**，原因有四条，排查慢速时请按这个顺序查：
 
@@ -353,7 +353,7 @@ Qwen4-35B-A3B 的 `UD-Q4_K_M` 常驻主干是 **22.04 GiB**（含 PLE 总文件 
 
 ---
 
-# 第 8 章：模板、思考控制、两套采样参数与多模态（图/长视频）接入
+# 第 8 章：模板、思考控制、两套采样参数与图像长视频接入
 
 Qwen4-35B-A3B 的对话格式、思考控制与采样参数全部不同于早期 Qwen2.5/Qwen3，在 `llama-server` 里漏传一个 `--jinja` 或把思考与非思考的 `presence_penalty` 搞反，都会立刻体现为回复复读或思维链混进正文。
 
@@ -361,7 +361,7 @@ Qwen4-35B-A3B 的对话格式、思考控制与采样参数全部不同于早期
 
 llama.cpp 已在主干内置官方模板 `models/templates/Qwen4-35B-A3B.jinja`，启动 `llama-server` 时建议显式带上 **`--jinja`**（开启 Jinja 模板引擎并正确处理工具调用与思考块）。和上游 Hugging Face 模型卡一致，Qwen4-35B-A3B 默认运行在思考模式（`reasoning_effort = "high"`，`preserve_thinking = True`） [[1]](https://huggingface.co/Qwen/Qwen4-35B-A3B) [[14]](https://github.com/ggml-org/llama.cpp/blob/5303dd9/models/templates/Qwen4-35B-A3B.jinja)：
 
-- **`xhigh`**：复杂规划、数学/架构深度推理；
+- **`xhigh`**：复杂规划、数学与架构深度推理；
 - **`high`（默认）**：日常代码、分析与工具调用；
 - **`low`**：快响应、少量思考；
 - **`off`**（等价于 `chat_template_kwargs: {"enable_thinking": false}`）：完全关闭思考直接作答。
@@ -387,13 +387,13 @@ Qwen 团队为思考模式和非思考模式给出了完全不同的采样推荐
 
 在 `llama-server` 启动命令加上 `--mmproj mmproj-BF16.gguf`（`unsloth` 0.841 GiB）或 `--mmproj mmproj-Qwen4-35B-A3B-Q8_0.gguf`（`ggml-org` 0.572 GiB）后，`/v1/chat/completions` 接口直接兼容 OpenAI 的 `image_url`（支持公网 URL 或 `data:image/png;base64,...`）。上游模型卡额外给了一条针对**小时级长视频理解**的说明：仓库默认 `video_preprocessor_config.json` 为了照顾纯文本与静图速度，对视频分辨率采样偏保守；如果专门做长视频理解（需上游预处理器或支持视频帧输入的客户端），官方建议把 `longest_edge` 调到 **469,762,048**（`shortest_edge: 4096`，约对应 **224K 视频 token**）以获得更高帧率采样 [[1]](https://huggingface.co/Qwen/Qwen4-35B-A3B)。
 
-> **回到主线**：本地接入 `llama-server` 记住三件套——启动带 `--jinja` 与可选 `--mmproj`，请求端严格按思考（`temp=1.0, top_p=0.95, presence_penalty=0.0`）与非思考（`temp=0.7, top_p=0.80, presence_penalty=1.5`）两套参数切换，多轮对话把 `reasoning_content` 原样带回。
+> **回到主线**：本地接入 `llama-server` 记住三项要点——启动带 `--jinja` 与可选 `--mmproj`，请求端严格按思考（`temp=1.0, top_p=0.95, presence_penalty=0.0`）与非思考（`temp=0.7, top_p=0.80, presence_penalty=1.5`）两套参数切换，多轮对话把 `reasoning_content` 原样带回。
 
 ---
 
-# 第 9 章：可复制启动脚本、`-v` 启动日志核对、排障清单与诚实边界
+# 第 9 章：可复制启动脚本、`-v` 启动日志核对、排障清单与适用边界
 
-把前面 8 章全部收拢成一个四步可复现的上机闭环：验版本与 NVMe → 离线 `plan.py` 算账 + `llama-fit-params` 实测 → 核对 7 行 `-v` 日志 → 跑双模式与看图冒烟。
+把前面 8 章全部收拢成一个四步可复现的上机流程：先验版本与 NVMe，再离线运行 `plan.py` 算账并用 `llama-fit-params` 实测，接着核对 7 行 `-v` 日志，最后跑双模式与看图冒烟。
 
 ![Qwen4-35B-A3B 在 llama.cpp 的四步上机与验收闭环](assets/23-qwen4-35b-a3b/fig-08.svg)
 
@@ -467,7 +467,7 @@ Apple Silicon 统一内存（如 64 GB / 128 GB M4 Max，Metal 默认 `-ngl 99`�
 
 ## 9.3 7 类高频故障排障速查表
 
-| 故障现象 / 报错 | 根因 | 处置方式 |
+| 故障现象或报错 | 根因 | 处置方式 |
 |---|---|---|
 | `unknown model architecture: 'qwen4exp'` | llama.cpp 版本旧于 `b12969`（2026-12-03） | 升级到 `v1.1.1+` 或最新 `b13171+` 构建 |
 | 启动后主机 RAM 或显存暴涨 10–20 GiB 直接 OOM | 命令里加了 `--no-mmap`，触发 `llama-model.cpp` L1887 把 `lazy_mode` 静默切为 `OFF` | 去掉 `--no-mmap`，保持默认 `--lazy-mode auto` |
@@ -477,14 +477,14 @@ Apple Silicon 统一内存（如 64 GB / 128 GB M4 Max，Metal 默认 `-ngl 99`�
 | 用 `-md dflash-Qwen4-35B-A3B-Q8_0.gguf` 启动失败 | DFlash2（PR `#33695`）截至 2026-12-11 仍未合入主干 | 改用 `ggml-org` 的 `mtp-Qwen4-35B-A3B-{Q4_0,Q8_0}.gguf` |
 | 思考模式下回答被截断、`content` 为空或思维链混入正文 | 未加 `--jinja` 或请求 `max_tokens` 给太小在 `</think>` 前耗尽 | 启动补 `--jinja`，把 `max_tokens` 调到 ≥ 4096 并同时读取 `reasoning_content` |
 
-> **回到主线**：按“验版本与 NVMe → `plan.py` + `llama-fit-params` 实测 → 核 7 行 `-v` 日志 → 双模式冒烟”四步闭环上线，就能在 24–96 GB 任意单卡上把 Qwen4-35B-A3B 跑稳，同时把尚未合入的 3 个 Open PR 与未实测项留在清晰边界之内。
+> **回到主线**：按“验版本与 NVMe、跑 `plan.py` 与 `llama-fit-params` 实测、核对 7 行 `-v` 日志、执行双模式冒烟”四步流程上线，就能在 24–96 GB 任意单卡上把 Qwen4-35B-A3B 跑稳，同时把尚未合入的 3 个 Open PR 与未实测项留在清晰边界之内。
 
-## 9.4 诚实清单、参考文献与修订记录
+## 9.4 适用边界与参考文献
 
-### 诚实清单
+### 适用边界
 
 1. **全章显存堆叠、最长上下文与带宽天花板均为离线推算，未在本机 GPU 上实机压测**：所有权重与 sidecar 字节来自 2026-12-11 Hugging Face `?blobs=true` 真实返回，KV / Indexer / GDN 公式严格核对自 llama.cpp `5303dd9` 源码并由 `common/test_hybrid_ledger.py` 与 `23-qwen4-35b-a3b/test_plan.py` 单元测试锁死；但 `compute=0.5 GiB`、`CUDA ctx=0.5 GiB`、`fit_margin=1.0 GiB` 与每步 ~2.0–3.4 GB 激活字节为推算值，上机务必先用 `llama-fit-params -fitp on` 实测回填。
-2. **不编造 `graph_mtp` 加速倍数**：主干 `graph_mtp` 的真实加速比依赖量化精度、卡型带宽和任务分布（代码 vs 对话），本章未虚构任何实测加速数字；仅在第 6.3 节如实转述 Open PR `#33695` 描述中的 DFlash2 初步对照（代码 199 → 428 tok/s、散文 200 → 196 tok/s）并注明未合入主干。
+2. **不编造 `graph_mtp` 加速倍数**：主干 `graph_mtp` 的真实加速比依赖量化精度、卡型带宽和任务分布（代码 vs 对话），本章未虚构任何实测加速数字；仅在第 6.3 节如实转述 Open PR `#33695` 描述中的 DFlash2 初步对照（代码从 199 涨到 428 tok/s、散文从 200 降至 196 tok/s）并注明未合入主干。
 3. **三条 Open PR 随时可能合入改变账本**：一旦 PR `#33912`（FP8 KV）、PR `#33774`（零拷贝主机稀疏 KV）或 PR `#33695`（DFlash2）合入后续版本，llama.cpp 的长上下文体积与投机选型都将改善，届时按新 commit 重新核对即可。
 
 ### 参考文献
@@ -507,8 +507,3 @@ Apple Silicon 统一内存（如 64 GB / 128 GB M4 Max，Metal 默认 `-ngl 99`�
 - [[16]](https://github.com/vllm-project/recipes/blob/main/models/Qwen/Qwen4-35B-A3B.yaml) vLLM Recipes — `models/Qwen/Qwen4-35B-A3B.yaml`（三引擎 KV 账本横向对照基准）
 - [[17]](https://github.com/sgl-project/sglang/blob/13e05b5/docs/cookbook/autoregressive/Qwen/Qwen4-35B-A3B.mdx) SGLang Cookbook — `Qwen4-35B-A3B.mdx`（三引擎 KV 账本横向对照基准）
 - [[18]](22-qwen38-27b.md) 本系列 LCPP-22 — 《一张卡跑 Qwen3.8-27B》（共享账本预算口径、GDN 循环态与 `-fa on` 量化 KV 前提）
-
-### 修订记录
-
-- **v2.0（2026-12-12）**：对标 LCPP-22 全面重构并扩充至 9 章 8 图 18 文献——新增四份 llama.cpp `5303dd9` 核心源码走读（`conversion/qwen4exp.py`、`llama-model.cpp`、`qwen4exp.cpp`、`llama-memory-hybrid-idx.cpp`）、`--no-mmap` 静默关懒加载陷阱、`raw|pooled` 增量重池化原理、32/48/96 GB 8 行逐项堆叠、24 GB 卡 `-ot` 每层 0.455 GiB 精确切层推导、`graph_mtp` 四路 HC 单发矩阵乘源码、MoE 3B 激活四平台理论带宽天花板、`--jinja` 思考/两套采样/长视频口径、`-v` 7 行启动日志清单与 7 类高频排障表。
-- **v1.0（2026-12-11）**：首版发布（5 章 4 图），给出主干支持边界、三引擎 KV 对照、两套 GGUF 实测字节与 `plan.py` 基础规划器。

@@ -39,7 +39,7 @@ Georges 等人统计过 Java 性能论文的做法，很多结论建立在单次
 2. **语言模型质量**：PPL 怎么切块打分，为什么绝对值跨设置不可比，日志里的 ± 偏窄多少；KLD 为什么比 PPL 灵敏，它自己有什么零点偏差。
 3. **下游任务**：HellaSwag 的置信区间怎么来，400 题能分辨多大的差异，怎么做配对检验。
 
-# 第 2 章：llama-bench 到底测了什么
+# 第 2 章：llama-bench 的测量机制
 
 ## 2.1 一次测试的生命周期
 
@@ -64,7 +64,7 @@ pp 和 tg 测的是两种瓶颈：pp 一次处理几百个 token，矩阵乘的�
 | --prio | 0 | 进程和线程优先级 | 独占机器时给 2 或 3，云主机上作用有限 |
 | -o | md | 输出格式：csv、json、jsonl、md、sql | 一律 jsonl，保留每次重复的原始样本 |
 
-## 2.2 ± 是怎么算出来的
+## 2.2 ± 误差项的计算方式
 
 每次重复记录一个耗时 ns。get_ts（第 1564 行）把每次的耗时换成速度：t/s = (n_prompt + n_gen) × 1e9 / ns，然后对这 r 个速度求算术平均和样本标准差，第 110 行的 stdev 除以 n−1[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/llama-bench/llama-bench.cpp)。markdown 表里的“138.00 ± 0.04”就是这两个数。
 
@@ -140,7 +140,7 @@ tg128                81.49     75.50   0.927  [  -11.84,    -0.14]  B slower
 
 > 💡 **常见误区**：报告速度用中位数，不用均值；看稳定性用 cv_between，不用 llama-bench 的 stddev_ts。合并后 tg128 的均值 79.25 比中位数 80.54 低 1.6%，差的就是那 6 个尖刺。
 
-# 第 4 章：要跑几次，怎么比
+# 第 4 章：样本量估算与对比规范
 
 ## 4.1 预热和页缓存
 
@@ -170,7 +170,7 @@ tg128                81.49     75.50   0.927  [  -11.84,    -0.14]  B slower
 
 # 第 5 章 PPL：一个数背后的三个选择
 
-## 5.1 llama-perplexity 怎么打分
+## 5.1 llama-perplexity 的打分机制
 
 困惑度是平均负对数似然的指数：PPL = exp(−(1/N) Σ ln p(x_i | x\_＜i))，最早用来衡量语音识别任务的难度[[29]](https://doi.org/10.1121/1.2016299)。llama-perplexity 把整份文本分词后切成长度 n_ctx 的块，块与块之间不重叠、不共享上下文。每一块只对后半部分打分：first = n_ctx/2（perplexity.cpp 第 540 行），前半块只当上下文用[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/perplexity/perplexity.cpp)。这样每个被打分的 token 至少看过 n_ctx/2 个前文，-c 512 时每块贡献 255 个 token 的损失。
 
@@ -180,7 +180,7 @@ tg128                81.49     75.50   0.927  [  -11.84,    -0.14]  B slower
 
 评测文本是 WikiText-2 的测试集[[31]](https://arxiv.org/abs/1609.07843)，用仓库里的 scripts/get-wikitext-2.sh 下载[[32]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/scripts/get-wikitext-2.sh)，社区约定俗成用 -c 512。我固定输入 10240 个 token，只改 -c：
 
-| -c | 块数 | 被打分 token | PPL ± 日志误差 | 块级标准误 / 日志误差 |
+| -c | 块数 | 被打分 token | PPL ± 日志误差 | 块级与日志标准误之比 |
 |-|-|-|-|-|
 | 128 | 80 | 5040 | 35.564 ± 1.794（5.0%） | 1.41 |
 | 512 | 40 | 10200 | 19.452 ± 0.639（3.3%） | 2.47 |
@@ -294,7 +294,7 @@ KLD 和 top-1 符合预期：最大 KLD 5.5e-5，是 uint16 舍入的量级，to
 
 和普通 PPL 一样，KLD 日志里的 ± 也是 token 级的。我对 4 个量化的日志用 --chunks 还原逐块值，比较块级标准误和日志标准误：
 
-| 变体 | KLD ± 日志 | KLD 块级/日志 | ln 比值 块级/日志 | top-1 块级/日志 | ln PPL 块级/日志 |
+| 变体 | KLD ± 日志 | KLD 块级对日志比 | ln 比值块级对日志比 | top-1 块级对日志比 | ln PPL 块级对日志比 |
 |-|-|-|-|-|-|
 | Q8_0 | 0.00259 ± 0.00005 | 1.77 | 0.99 | 0.97 | 2.05 |
 | Q4_K_M | 0.11375 ± 0.00241 | 1.44 | 0.91 | 1.30 | 2.00 |
@@ -326,7 +326,7 @@ Dutta 等人系统比较过压缩模型的评估方式，结论和这里一致�
 
 # 第 9 章 HellaSwag：400 题能分辨什么
 
-## 9.1 llama-perplexity 怎么做 HellaSwag
+## 9.1 llama-perplexity 的 HellaSwag 评测机制
 
 HellaSwag 是 2019 年的常识推理数据集：给一段情境，从 4 个结尾里选最合理的一个，错误选项是用对抗过滤专门挑出来骗模型的[[7]](https://arxiv.org/abs/1905.07830)。llama.cpp 在 2023 年 7 月加上了这个评测[[38]](https://github.com/ggml-org/llama.cpp/pull/2312)[[39]](https://github.com/ggml-org/llama.cpp/pull/2389)，数据用 scripts/get-hellaswag.sh 下载的 hellaswag_val_full.txt，共 10042 题[[40]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/scripts/get-hellaswag.sh)。
 

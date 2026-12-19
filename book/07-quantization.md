@@ -179,7 +179,7 @@ Qwen3-0.6B 有 28 层，n_layers/8 = 3，7 × 28 / 8 = 24。前三层 0、1、2 
 
 ![28 层里有 14 层的 attn_v 和 ffn_down 升到 Q6_K](assets/07-quantization/fig-04.svg)
 
-## 4.3 为什么偏偏是 attn_v 和 ffn_down
+## 4.3 优先升级 attn_v 和 ffn_down 的原因
 
 k-quants 的 PR 只给了结论：Q4_K_M 对一半的 attention.wv 和 feed_forward.w2 用 Q6_K，其余 Q4_K；Q3_K_M 对 wv、wo、w2 用 Q4_K[[2]](https://github.com/ggml-org/llama.cpp/pull/1684)。理由是逐个张量做消融得来的经验。我的理解是，这两类都是输出侧的投影，误差直接加到残差流上，后面没有 softmax 或激活函数把它压掉。
 
@@ -311,7 +311,7 @@ llama-bench -m q-Q4_K_M.gguf -p 512 -n 128 -t 4 -r 5 -o jsonl
 
 base 文件为什么这么大可以从源码算出来。perplexity.cpp 只统计每个窗口的后一半位置，512 的窗口统计 255 个，20 块共 5100 个位置；每个位置存一整行 uint16 的 log-prob，Qwen3 词表 151936，补齐后每行 151940 项[[44]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/perplexity/perplexity.cpp)。5100 × 151940 × 2 字节约 1.55 GB。第 230 行还会跳过 log p_base 小于 −16 的词，它们在原模型里几乎不可能出现，计入只会放大舍入噪声。
 
-## 8.2 PPL 为什么不够
+## 8.2 单看 PPL 的局限性
 
 PPL 是正确答案 token 的平均负对数似然。量化误差有时让正确答案的概率升高，有时降低，取平均会互相抵消；而且 PPL 只看正确 token 那一个位置，不管整个分布被扭成了什么样。Dutta 等人在 NeurIPS 2024 的论文里系统地展示了这一点：压缩后的模型在基准上准确率几乎不变，答案却有相当比例从对翻错、从错翻对，他们建议用 KLD 和翻转率评估压缩模型[[6]](https://arxiv.org/abs/2407.09141)。
 

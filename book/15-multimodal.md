@@ -20,7 +20,7 @@
 
 # 第 1 章：两份 GGUF 和 libmtmd
 
-## 1.1 一张图怎么变成嵌入
+## 1.1 图片转为嵌入的路径
 
 ![一张图怎么变成语言模型能吃的嵌入](assets/15-multimodal/fig-01.svg)
 
@@ -40,7 +40,7 @@
 
 两个视觉模型的 mmproj 都在 100 MiB 左右，和 166.9 MiB 的 SmolVLM2 语言模型是一个量级。小模型配多模态，编码器的分量不能当零头算。
 
-## 1.2 提示怎么切成块
+## 1.2 提示切分为文本块与媒体块
 
 mtmd_tokenize 拿到一段带媒体标记的提示，缺省标记是 \_\_media\_\_，按标记切开：文本部分照常分词，每个标记换成一个或多个媒体块[[17]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd.h)[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/mtmd.cpp)。媒体块记着自己的 n_tokens 和 n_pos，大多数模型两者相等；Qwen2-VL 这类用 M-RoPE 的模型，一张图占的位置数比 token 数少。切块的模型一张图会出多个媒体块，块之间夹着模型训练时用的分隔 token：SmolVLM2 在每块前面写行号和列号，最后一块是总览图；LFM2 用起止标记包住整张图，缩略图前面另有一个标记。
 
@@ -56,7 +56,7 @@ mtmd_tokenize 拿到一段带媒体标记的提示，缺省标记是 \_\_media\_
 
 SigLIP 把 CLIP 的 softmax 对比损失换成逐对的 sigmoid 损失，不再需要全局归一化，4 块 TPUv4 训练 2 天就在 ImageNet 零样本上做到 84.5%，作者还发现 batch 到 32k 就够了[[20]](https://arxiv.org/abs/2303.15343)。SmolVLM2 和 LFM2-VL 的编码器都是这一路的 ViT，本机日志里两者都是 12 层、768 维、patch 16[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/clip.cpp)。
 
-## 2.2 编码器怎么接到语言模型上
+## 2.2 编码器接入语言模型的方式
 
 Flamingo 冻结视觉编码器和语言模型，在中间插交叉注意力层，让模型能读图文交错的输入[[21]](https://arxiv.org/abs/2204.14198)。BLIP-2 用一个 Q-Former 把图片压成固定数量的查询向量再喂给冻结的语言模型，零样本 VQAv2 比 Flamingo80B 高 8.7%，可训练参数少 54 倍[[22]](https://arxiv.org/abs/2301.12597)。
 
@@ -186,7 +186,7 @@ SmolVLM2 640x488 缺省 1088 token、编码 13.6 秒。--image-max-tokens 256 �
 
 音频编码器的主流来自 Whisper：Radford 等人用 68 万小时的弱标注音频训练编码器加解码器，输入是 16 kHz 的 log-Mel 谱[[37]](https://arxiv.org/abs/2212.04356)。多模态语言模型把 Whisper 式的编码器接到语言模型前面，做法和视觉一样。llama.cpp 的音频输入从 PR #13623 的 Ultravox 开始[[38]](https://github.com/ggml-org/llama.cpp/pull/13623)，现在 libmtmd 里有十几种音频投影器。
 
-我选 Qwen3-ASR-0.6B，技术报告说它覆盖 52 种语言，0.6B 版本在 128 并发下平均首 token 92 ms、每秒处理 2000 秒音频，这是厂商口径的 GPU 数字[[39]](https://arxiv.org/abs/2601.21337)。它的转换脚本在 PR #23081 修过一次，音频塔的张量名改了[[40]](https://github.com/ggml-org/llama.cpp/pull/23081)，早期转出的 GGUF 不一定能用。
+我选 Qwen3-ASR-0.6B，技术报告说它覆盖 52 种语言，0.6B 版本在 128 并发下平均首 token 92 ms、每秒处理 2000 秒音频，这是厂商口径的 GPU 数字[[39]](https://arxiv.org/abs/2601.21337)。它的转换脚本在 PR #23081 修过一次，音频塔的张量名改了[[40]](https://github.com/ggml-org/llama.cpp/pull/23081)，早期转出的 GGUF 可能无法加载。
 
 ## 7.2 窗口和 token 数
 
@@ -266,7 +266,7 @@ ToMe 在 ViT 的每层把相似的 token 两两合并，不用训练就让 ViT-L
 
 这四种方法 0ec4027 里都没有实现，clip.cpp 只在一处注释里提到 token merging[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/mtmd/clip.cpp)。我的推测是：剪枝要在语言模型中间改序列长度，和 llama.cpp 的 KV 布局、批处理、M-RoPE 位置都冲突；ToMe 要在每层插匹配和合并，ggml 图里没有现成的算子。眼下能用的省 token 手段，仍然只有第 3、4 章讲的上限和先缩图。
 
-# 第 11 章：怎么配与上线清单
+# 第 11 章：配置与上线清单
 
 ## 11.1 按场景配
 

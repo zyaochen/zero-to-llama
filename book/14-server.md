@@ -18,7 +18,7 @@
 
 **📎 与系列其他文档的分工**：KV cache 的账本、量化和 seq_rm 见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)；llama-bench 的噪声和交替跑的做法见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；CPU 线程和带宽见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)；单请求的投机解码见 [LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md)。router 多模型、部署和运维放在 LCPP-16，各篇参数汇总放在 LCPP-17。
 
-# 第 1 章：一个模型怎么同时接多条请求
+# 第 1 章：单模型服务多路请求
 
 ## 1.1 从按请求凑批到按迭代调度
 
@@ -34,7 +34,7 @@ llama.cpp 走到这一步分了两段。2023 年 9 月的 PR #3228 给 llama_dec
 
 槽位有五个常用状态：IDLE、STARTED、PROCESSING_PROMPT、DONE_PROMPT、GENERATING。PR #9283 把早期更乱的状态组合收成这条直线[[18]](https://github.com/ggml-org/llama.cpp/pull/9283)。另有一个 WAIT_OTHER，用在一次要 n_cmpl 个候选的请求上：父槽位先把共享的提示算完，再用 seq_cp 把 KV 拷给子槽位，子槽位直接从 DONE_PROMPT 开始采样[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-context.cpp)。
 
-## 1.3 我怎么在不起 server 的前提下测它
+## 1.3 不起 server 的离线测量方法
 
 server 的行为分成两部分。批处理和 KV 布局对速度的影响，本质是同一个上下文里多条序列一起解码，llama-batched-bench 可以直接测：B 条序列各自预填充 npp 个 token，再一起生成 ntg 个，输出预填充和解码各自的吞吐[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/batched-bench/batched-bench.cpp)。多客户端连续投递请求的效果用 llama-parallel：它在一个循环里模拟 N 个客户端，客户端结束一条就立刻取下一条，和 server 的主循环是同一套连续批处理[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/examples/parallel/parallel.cpp)。
 
@@ -94,7 +94,7 @@ bf16 文件 1.5 GB，是 Q8_0 的 1.9 倍，单条最慢，B = 16 时反超 Q8_0
 
 第 3 章的曲线里，统一 KV 在 B = 16 时只有 110.2 t/s，分开 KV 是 172.1。[LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md) 说过这台云主机的速度会漂，我把分开和统一交替跑 3 轮，比值只拿同一轮里的两个数相除。B = 1 时三轮的比值是 1.20、1.01、1.03，第一轮那个 1.20 是分开 KV 那次恰好跑慢了，后两轮只差噪声；B = 16 时是 0.62、0.75、0.73，每轮都慢 25% 到 38%。
 
-## 4.2 为什么统一 KV 慢
+## 4.2 统一 KV 变慢的原因
 
 统一 KV 时所有序列共用一个流，注意力算子看到的是整块 KV，靠掩码把别的序列的格子屏蔽掉。提示 128、B = 16 时缓存里有 3072 格，每条序列真正要看的只有自己那 192 格，却要和其余 2880 格一起算完再被掩码丢掉。PR #14363 把 KV 改成按序列分流，每条序列只扫自己那段；作者在 M2 Ultra 上用 Qwen2.5-Coder 3B 跑 32 条序列、提示 4096，S_TG 从 153.66 涨到 486.09 t/s，之后分开成了缺省，--kv-unified 退回旧行为[[5]](https://github.com/ggml-org/llama.cpp/pull/14363)。
 
@@ -106,13 +106,13 @@ PR #16736 让 server 支持跨槽位的统一缓存，同时改了缺省：不�
 
 > 💡 **常见误区**：不写 -np 和写 -np 4 不等价：前者统一 KV，后者分开。同样 4 个槽位，前者每个槽位能用满整份 -c，后者每个只有四分之一；高并发解码前者慢。迁移配置时把 -np 和 -kvu 都显式写上。
 
-# 第 5 章：-c 和 -np 怎么分账
+# 第 5 章：-c 和 -np 的上下文分配
 
 ## 5.1 不统一时平分，再补齐到 256
 
 ![-c 是总账：不统一时按槽位数平分，再补齐到 256](assets/14-server/fig-06.svg)
 
--c 给的是整个上下文的格数，所有槽位共用这份账。llama-context.cpp 先把 n_ctx 补到 256 的倍数。统一 KV 时，每条序列都能用满 n_ctx。不统一时，n_ctx 除以序列数得到 n_ctx_seq，再补到 256 的倍数，最后把总量改写成 n_ctx_seq 乘序列数[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-context.cpp)。所以 -c 不一定是你最后拿到的格数。
+-c 给的是整个上下文的格数，所有槽位共用这份账。llama-context.cpp 先把 n_ctx 补到 256 的倍数。统一 KV 时，每条序列都能用满 n_ctx。不统一时，n_ctx 除以序列数得到 n_ctx_seq，再补到 256 的倍数，最后把总量改写成 n_ctx_seq 乘序列数[[8]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-context.cpp)。因此 -c 与最终实际分配的格数往往不同。
 
 我用 batched-bench -v 跑了 -c 4096 和 10000、序列数 3 和 4、统一与否八种组合，把日志里的 n_ctx、n_ctx_seq 和 KV 大小和 slot_sim.py 的 ctx_layout 逐条对过，全部一致。
 
@@ -246,7 +246,7 @@ PR #17470 让 llama-server 能当路由：不指定 -m 启动时，它按请求�
 
 server 给每个槽位配一个草稿，-md 指定草稿模型，验证时草稿 token 和别的槽位的 token 拼在同一批里。PR #17808 改进了 server 里投机解码的速度，它修的问题是 server 每轮起草的 token 比 speculative-simple 少，同样的参数跑得更慢[[37]](https://github.com/ggml-org/llama.cpp/pull/17808)。并发高了以后算力不再闲置，验证多出来的 token 不再免费，[LCPP-13｜内部｜投机解码：草稿模型、n-gram 和拒绝采样](./13-speculative.md) 第 3 章的公式里 v(k) 会变陡，投机的收益随 -np 增大而缩小。我没有在 server 里实测投机，这一节只读了源码和 PR。
 
-# 第 11 章：怎么配与上线清单
+# 第 11 章：配置与上线清单
 
 ## 11.1 按场景配
 

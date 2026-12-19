@@ -34,7 +34,7 @@ decode 一个 token 时，每张卡要把自己那部分权重从显存读一遍
 
 Pope 等人分析过大模型推理的切分：decode 阶段批量小，延迟主要由读权重和通信决定，张量并行能把读权重的时间摊到多张卡上；prefill 和大批量时算力占主导，通信量随 token 数线性增长，张量并行的开销会变得明显[[17]](https://arxiv.org/abs/2211.05102)。Narayanan 等人训练时的经验是张量并行只放在同一台机器内部，跨机器用流水线并行，因为张量并行的通信量大，对链路带宽敏感[[18]](https://arxiv.org/abs/2104.04473)。llama.cpp 的选择和这些结论对得上：layer 是缺省，tensor 要显式打开，RPC 跨机器时排在 layer 切法的最前面。
 
-## 1.3 row 为什么弃用
+## 1.3 row 模式弃用的原因
 
 row 是 CUDA 后端早期的张量并行，只切矩阵乘，每个算子之后都要把结果汇总到主卡，同步次数远多于每层两次。PR #19378 的作者在描述里拿它做对照，说 row 在每个算子之后同步，tensor 只在 attn_output 和 ffn_down 之后同步，而且不绑定 CUDA[[10]](https://github.com/ggml-org/llama.cpp/pull/19378)。现行文档把 row 标成弃用，本篇不展开；手里还有写 -sm row 的启动脚本，我会换成 layer 或 tensor 各测一遍。
 
@@ -50,7 +50,7 @@ llama.cpp 加载模型时先组一张设备表，-ts 的每一项、-mg 的下�
 
 集显的规则在第 282 行：只有一张独显都没有时才把集显加进来。数独显时 RPC 设备不算，所以本机只有集显、另外接了 RPC 时，集显照样会被用上[[3]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama.cpp)。用户用 --device 显式列出设备时这套规则不生效，按用户给的顺序来。
 
-## 2.2 为什么 RPC 要放前面
+## 2.2 RPC 排在前面的原因
 
 layer 切法下 logits 在最后一张卡上算，再拷回主存给采样用。RPC 设备放在最后时，每个 token 的 logits 要从远端拉回来，Qwen3 的词表是 151936，一个 token 就是 593 KiB，ubatch 512 是 296.75 MiB[[7]](https://arxiv.org/abs/2505.09388)。放在最前面时，跨网线的只有 RPC 段出口的残差流，一个 token 4 KiB。
 
@@ -62,7 +62,7 @@ fake_devs 要完整的 GGUF，大模型我只有张量头。split_plan.py 照同
 
 > 🔑 **本章要点**：设备表的顺序是 RPC、独显、集显，集显只在没有独显时加入，RPC 不算独显。RPC 在前让网线上只走残差流，logits 留在本机。按旧资料写 -ts 时先核对第一项是哪张卡。
 
-# 第 3 章：层怎么切
+# 第 3 章：层的切分规则
 
 ## 3.1 切分点
 
@@ -190,7 +190,7 @@ ubatch 512 的几次 reserve 里有一次多拷了 norm-10 和 norm-20，各 2 M
 
 CUDA 后端编译时打开 NCCL，AllReduce 就交给 NCCL[[23]](https://github.com/ggml-org/llama.cpp/pull/21891)[[24]](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html)。ggml-cuda.cu 第 1156 行按张量元素数决定精度：2 卡少于 32768 个元素、3 卡少于 131072、4 卡以上少于 262144 时用 F32，超过就先转成 BF16 再归约，归约完转回 F32[[25]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-cuda/ggml-cuda.cu)。n_embd 1024 的模型，一个 token 的残差流是 1024 个元素，2 卡要 32 个 token 才够门槛；decode 永远走 F32。
 
-后端没有通信接口时，Meta 设备用自己的 butterfly 归约兜底：两两交换部分和，log2(n) 步做完；卡数不是 2 的幂时先把多出来的卡折进前面的卡[[22]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-backend-meta.cpp)。没装 NCCL 的 CUDA 多卡构建会打一次 NCCL is unavailable 的警告，性能会差[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/multi-gpu.md)。ROCm 对应的是 RCCL，要 -DGGML_HIP_RCCL=ON 显式打开。AllReduce 的算法本身，ring 和递归倍增的带宽、轮数取舍，Thakur 等人和 Patarasuk 等人的论文讲得很清楚[[26]](https://doi.org/10.1177/1094342005051521)[[27]](https://doi.org/10.1016/j.jpdc.2008.09.002)，第 9 章按它们的公式算通信量。
+后端没有通信接口时，Meta 设备回退到自带的 butterfly 归约：两两交换部分和，log2(n) 步做完；卡数不是 2 的幂时先把多出来的卡折进前面的卡[[22]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-backend-meta.cpp)。没装 NCCL 的 CUDA 多卡构建会打一次 NCCL is unavailable 的警告，性能会差[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/docs/multi-gpu.md)。ROCm 对应的是 RCCL，要 -DGGML_HIP_RCCL=ON 显式打开。AllReduce 的算法本身，ring 和递归倍增的带宽、轮数取舍，Thakur 等人和 Patarasuk 等人的论文讲得很清楚[[26]](https://doi.org/10.1177/1094342005051521)[[27]](https://doi.org/10.1016/j.jpdc.2008.09.002)，第 9 章按它们的公式算通信量。
 
 ## 8.3 限制
 
@@ -200,7 +200,7 @@ CUDA 后端编译时打开 NCCL，AllReduce 就交给 NCCL[[23]](https://github.
 
 **📎 展开阅读**：GGML_CUDA_P2P=1 打开 CUDA 卡间直连，跨卡拷贝不经过主存，通常更快；文档也写明它是可选项，某些主板或开了 IOMMU 时会崩溃或输出错乱，出问题就去掉这个变量。
 
-> 🔑 **本章要点**：-sm tensor 把几张卡合成一张 Meta 设备，QKV、gate、up 按输出维切，attn_output、ffn_down 按输入维切，每层两次 AllReduce；NCCL 小张量 F32、大张量 BF16，没有通信接口时 butterfly 兜底。必须 -fa，不支持 --fit，KV 只能非量化。
+> 🔑 **本章要点**：-sm tensor 把几张卡合成一张 Meta 设备，QKV、gate、up 按输出维切，attn_output、ffn_down 按输入维切，每层两次 AllReduce；NCCL 小张量 F32、大张量 BF16，没有通信接口时回退到 butterfly 归约。必须 -fa，不支持 --fit，KV 只能非量化。
 
 # 第 9 章：通信量和 PR 实测
 
@@ -212,7 +212,7 @@ layer 切法的通信量在第 7 章算过：每条边界 n_embd × n_tokens × 
 
 拿 llama 8B 量级的形状算，n_embd 4096，32 层，每个 ubatch 64 次 AllReduce。2 卡 decode 一个 token：layer 每卡 16 KiB，tensor 每卡 1 MiB，64 倍；ubatch 512：8 MiB 对 256 MiB，32 倍，这时已经按 BF16 算。4 卡 decode 是 48 KiB 对 1.5 MiB，ubatch 512 是 24 MiB 对 384 MiB。两种切法都跟 token 数成正比，差距在 16 到 64 倍之间，卡越多、token 越多，倍数越小，但绝对量越大。
 
-字节之外还要算轮数。4 卡 ring 每次 AllReduce 6 轮，decode 一个 token 要同步 384 轮；70B 量级 80 层、4 卡是 960 轮。按 32 GB/s 的单向带宽折算，70B 4 卡 decode 每 token 的 7.5 MiB 只要 245.8 μs，但 960 轮每轮都有启动延迟。decode 时 tensor 切法卡在延迟上，prefill 时卡在带宽上。butterfly 兜底时轮数少，4 卡每次 2 步，但每卡发的字节更多，4 卡 decode 是 2 MiB。
+字节之外还要算轮数。4 卡 ring 每次 AllReduce 6 轮，decode 一个 token 要同步 384 轮；70B 量级 80 层、4 卡是 960 轮。按 32 GB/s 的单向带宽折算，70B 4 卡 decode 每 token 的 7.5 MiB 只要 245.8 μs，但 960 轮每轮都有启动延迟。decode 时 tensor 切法卡在延迟上，prefill 时卡在带宽上。回退到 butterfly 归约时轮数少，4 卡每次 2 步，但每卡发的字节更多，4 卡 decode 是 2 MiB。
 
 ## 9.2 PR 作者的实测
 
@@ -270,7 +270,7 @@ GGML_RPC_DEBUG=1 llama-completion -m model.gguf --rpc 10.0.0.2:50052 -ngl 99 -lv
 
 > 🔑 **本章要点**：RPC 的图首次发 8 B × 节点 + 296 B × 张量，重放只发 21 B 的 uid；10 MiB 以上的权重命中缓存只发 321 B，哈希只对权重生效。RDMA 对小模型 decode 收益最大，PR 实测 2 台 2.26 倍。rpc-server 无鉴权，只能在可信内网用。
 
-# 第 11 章：怎么选与上线清单
+# 第 11 章：选型与上线清单
 
 ## 11.1 按场景选
 
@@ -350,7 +350,7 @@ GGML_RPC_DEBUG=1 llama-completion -m model.gguf --rpc 10.0.0.2:50052 -ngl 99 -lv
 
 [21] llama.cpp 0ec4027. ggml/src/ggml-backend.cpp：调度器切图、split 输入的拷贝和 n_copies。 [ggml-backend.cpp](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-backend.cpp)
 
-[22] llama.cpp 0ec4027. ggml/src/ggml-backend-meta.cpp：Meta 设备、按 PARTIAL 切子图、butterfly 兜底归约。 [ggml-backend-meta.cpp](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-backend-meta.cpp)
+[22] llama.cpp 0ec4027. ggml/src/ggml-backend-meta.cpp：Meta 设备、按 PARTIAL 切子图、butterfly 回退归约。 [ggml-backend-meta.cpp](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/src/ggml-backend-meta.cpp)
 
 [23] JohannesGaessler. CUDA: manage NCCL communicators in context. llama.cpp PR #21891, 2026. [PR #21891](https://github.com/ggml-org/llama.cpp/pull/21891)
 

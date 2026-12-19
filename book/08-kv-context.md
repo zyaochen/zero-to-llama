@@ -20,7 +20,7 @@
 
 # 第 1 章：KV cache 和它的账本
 
-## 1.1 为什么要缓存 K 和 V
+## 1.1 缓存 K 和 V 的原因
 
 -c 不写时，0.6B 模型的 KV 占 4.4 GiB，是权重的近 10 倍。要算清这笔账，我先回到 KV cache 存的是什么。Transformer 的每一层注意力里，当前 token 的 Q 要和前面所有 token 的 K 做点积，再用 softmax 权重把它们的 V 加起来[[14]](https://arxiv.org/abs/1706.03762)。自回归生成每次只多一个 token，前面 token 的 K、V 不会变，存下来下一步直接用，这块存储就是 KV cache。不存的话，生成第 n 个 token 要把前 n 个重新过一遍投影，总计算量是 n 的平方。
 
@@ -71,13 +71,13 @@ n_ctx 会向上取整到 256 的倍数。2025 年 10 月的一个 PR 先把 KV �
 
 ## 2.3 内存是预先占满的
 
-KV 张量在创建 context 时一次分配好，不会随对话增长。CPU 上分配的是匿名内存，页面第一次写入时才真正占物理内存，所以刚启动时 RSS 不一定反映 KV 大小；GPU 上则是实打实一次占满显存。估容量时按分配大小算，不要看启动瞬间的 RSS。
+KV 张量在创建 context 时一次分配好，不会随对话增长。CPU 上分配的是匿名内存，页面第一次写入时才真正占物理内存，因此刚启动时 RSS 往往小于已分配的 KV 大小；GPU 上则是实打实一次占满显存。估容量时按分配大小算，不要看启动瞬间的 RSS。
 
 > 🔑 **本章要点**：n_ctx 缺省是 GGUF 里的训练长度，显式写 -c 0 还会关掉 --fit 的自动缩小。分配大小向上取整到 256，计算时参与注意力的位置数也按 256 取整，内存一次分配满，计算量随实际用量增长。
 
 # 第 3 章：上下文越深越慢
 
-## 3.1 怎么测深度
+## 3.1 深度测试方法
 
 llama-bench 的 -d 参数先往 KV 里预填充指定数量的 token，再测 pp 和 tg，测的是在这个深度上继续推理的速度[[5]](https://github.com/ggml-org/llama.cpp/pull/13096)。后来的 PR 把预填充后的 context 状态缓存下来，同一深度的多项测试只填一次[[23]](https://github.com/ggml-org/llama.cpp/pull/16944)。我测了单线程、深度 0、2048、8192，每项 3 轮，pp512 加 tg32。
 
@@ -103,7 +103,7 @@ f16 KV、FA 关时，解码从深度 0 的 43.12 t/s 降到 2048 的 17.91，再
 
 标准注意力先算出完整的 QK 分数矩阵，做 softmax，再乘 V，中间矩阵的大小是查询数乘上下文长度。FlashAttention 把 Q、K、V 切块放进片上存储，用 online softmax 边算边修正归一化系数，中间矩阵不写回显存[[6]](https://arxiv.org/abs/2205.14135)[[24]](https://arxiv.org/abs/1805.02867)。FlashAttention-2 改了循环顺序和并行划分，GPU 利用率更高[[25]](https://arxiv.org/abs/2307.08691)。在这之前，Rabe 和 Staats 已经证明注意力可以只用常数额外内存逐块算完[[7]](https://arxiv.org/abs/2112.05682)。
 
-## 4.2 llama.cpp 怎么决定开不开
+## 4.2 llama.cpp 的自动启用判定
 
 ggml 在 2024 年加入 ggml_flash_attn_ext 算子[[26]](https://github.com/ggml-org/llama.cpp/pull/5021)，-fa 现在接受 on、off、auto，缺省 auto[[27]](https://github.com/ggml-org/llama.cpp/pull/15746)。auto 的判定在创建 context 时：先建一张探测图，检查每层 FA 算子被分到的设备和该层 KV 所在设备是否一致，不一致就打印 Flash Attention not supported 并关掉，一致就打开[[4]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-context.cpp)。CPU 后端支持这个算子，所以本机 auto 的结果总是开。
 
@@ -117,7 +117,7 @@ ggml 在 2024 年加入 ggml_flash_attn_ext 算子[[26]](https://github.com/ggml
 
 compute buffer 也跟着 FA 走。-c 4096 时开关 FA 只差 6 MiB；-c 16384 时 FA 关要 566 MiB，开着是 323 MiB，因为不开 FA 就得放下完整的 KQ 分数矩阵。[LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md) 里 4 线程的测量也是同样的形状：浅上下文 FA 占优，深上下文 FA 拖后腿。这和 GPU 上的经验相反，GPU 后端有专门的分块内核，本机没有 GPU，没法验证那一侧。
 
-## 4.4 为什么深了反而慢
+## 4.4 长上下文下 FA 反而变慢的原因
 
 ggml-cpu 的 FA 实现有三条路径[[7]](https://arxiv.org/abs/2112.05682)。解码时查询只有一行、K 和 V 都是 f16、上下文不少于 512 时，走按 KV 切块的路径，每个线程分一段位置，最后合并；单线程时只有一段。查询不少于一个分块、KV 是 f16 时走分块路径。其余情况走最朴素的一条：对每个查询头，逐个位置算一次点积、更新一次 online softmax、做一次向量加权累加。
 
@@ -135,7 +135,7 @@ K 和 V 的元素类型分别由 -ctk、-ctv 指定，缺省 f16，可选 f32、
 
 另一个容易漏的检查是块大小。q8_0 和 q4_0 每 32 个元素一块，头维必须是块大小的整数倍，否则创建 context 失败。Qwen3 的头维 128，没有问题；头维 64 的 gpt-oss 也能整除。省下的内存在第 1 章算过：4096 个位置，f16 是 448 MiB，q8_0 是 238 MiB，q4_0 是 126 MiB。
 
-## 5.2 误差怎么量
+## 5.2 量化误差的测量方法
 
 我沿用 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md) 的 KLD 测法：权重固定用 bf16，先存一份 f16 KV 的 logits 当基准，再只换 KV 类型，和基准比每个位置的分布差。这样量出来的只是 KV 量化本身的损失，不混进权重量化的误差。wiki.test 前 20 块，每块 512 个 token。
 
@@ -151,7 +151,7 @@ K 和 V 的元素类型分别由 -ctk、-ctv 指定，缺省 f16，可选 f32、
 
 q8_0 的平均 KLD 0.0018，比 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md) 里 Q8_0 权重的 0.0026 还小，PPL 只差 0.005，可以放心开。K 留 q8_0、V 降到 q4_0，KLD 涨到 0.010，PPL 多 0.08，介于 Q8_0 和 Q6_K 权重之间，后者是 0.020。反过来 K 降到 q4_0，不管 V 用什么，PPL 都从 23 涨到 95，top-1 只有一半对得上，模型基本坏了。
 
-## 5.3 为什么 K 比 V 敏感
+## 5.3 K 比 V 更敏感的原因
 
 KIVI 观察到 K 在少数通道上有很大的离群值，同一通道跨 token 的分布稳定，V 没有这种结构，所以它把 K 按通道量化、V 按 token 量化[[8]](https://arxiv.org/abs/2402.02750)。KVQuant 在此基础上发现 RoPE 会把离群通道搅散，建议在施加 RoPE 之前按通道量化 K[[9]](https://arxiv.org/abs/2401.18079)。llama.cpp 的 q4_0 是沿头维每 32 个元素一块，正是按 token 量化，同一块里只要有一个离群通道，其余 31 个元素的精度都被拖下来。
 
@@ -309,11 +309,11 @@ YaRN 的分段由两个阈值决定：波长对应的旋转圈数多于 beta_fas
 
 Self-Extend 不改模型，把远处的位置按组合并，组内共用一个位置，近处保留精确位置[[59]](https://arxiv.org/abs/2401.01325)。llama.cpp 在 2024 年加了 -gan 和 -gaw 两个参数[[60]](https://github.com/ggml-org/llama.cpp/pull/4815)，同年又从 server 里删掉[[61]](https://github.com/ggml-org/llama.cpp/pull/9860)，现在只剩 llama-completion 和 passkey 示例能用，开了以后 context shift 不再生效。
 
-能放进上下文，不代表模型用得上。Lost in the Middle 发现，相关信息放在长上下文中间时，模型的准确率明显低于放在开头或结尾[[62]](https://arxiv.org/abs/2307.03172)。RULER 用多类合成任务测下来，多数宣称支持 32K 以上的模型，有效长度远小于宣称值[[63]](https://arxiv.org/abs/2404.06654)。我的做法是先用 RULER 这类任务在目标长度上测一次，再决定要不要开 YaRN。
+上下文窗口能装下输入，与模型实际有效利用这些信息是两回事。Lost in the Middle 发现，相关信息放在长上下文中间时，模型的准确率明显低于放在开头或结尾[[62]](https://arxiv.org/abs/2307.03172)。RULER 用多类合成任务测下来，多数宣称支持 32K 以上的模型，有效长度远小于宣称值[[63]](https://arxiv.org/abs/2404.06654)。我的做法是先用 RULER 这类任务在目标长度上测一次，再决定要不要开 YaRN。
 
 > 🔑 **本章要点**：超出训练长度要改位置编码。YaRN 按频率分段插值，Qwen3 用 --rope-scaling yarn --rope-scale 4 --yarn-orig-ctx 32768 到 128K，但在 2K 上下文时 PPL 也高了 6.8%，只在需要时开；线性缩放没微调过就不能用。能放进去不等于用得上，要在目标长度上测。
 
-# 第 11 章：怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按场景选
 

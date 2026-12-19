@@ -18,7 +18,7 @@
 
 **📎 与系列其他文档的分工**：本篇只讲图、内存规划和调度。加载日志里 model buffer、KV buffer、compute buffer 三项内存怎么读，见 [LCPP-01｜上手｜第一次运行：编译、转换、加载和读懂内存账单](./01-first-run.md)；解码速度的带宽上限怎么算，见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；张量在 GGUF 里怎么存、加载时怎么 repack，见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)；矩阵乘里 Q4_K 的块格式见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)。KV cache 的管理放在 LCPP-08，CPU 线程和 NUMA 调优放在 LCPP-10。
 
-# 第 1 章：为什么要看计算图
+# 第 1 章：理解计算图的入口
 
 ## 1.1 ggml 先建图后计算
 
@@ -110,7 +110,7 @@ llama.cpp 没有把图缓存成固定结构再反复喂数据。每次 llama_dec
 
 reserve 选最坏情况的依据是 n_ubatch、n_ctx 和 n_outputs_max 这几个参数，所以它们直接决定 compute buffer 的大小。第 5、6 章会逐个量它们的影响。
 
-# 第 4 章 gallocr：中间结果怎么分内存
+# 第 4 章 gallocr：中间结果的内存规划
 
 ## 4.1 用完就还，能原地就原地
 
@@ -184,7 +184,7 @@ llama-cli、llama-completion、llama-bench 这些命令行工具没有对应的�
 
 ## 6.1 KQ 矩阵有多大
 
-标准注意力先算 KQ = K^T Q，形状是 [n_kv, n_tokens, n_head]，过 softmax 后再乘 V。KQ 要完整写进内存再读出来，这是它的内存瓶颈[[6]](https://arxiv.org/abs/2205.14135)。FlashAttention 把 Q、K、V 切成小块，用在线 softmax 一边累加一边修正归一化因子，KQ 从不完整落地[[35]](https://arxiv.org/abs/1805.02867)[[36]](https://arxiv.org/abs/2307.08691)。不用 GPU 共享内存的分块算法在 2021 年就有人证明过，注意力的额外内存可以降到和序列长度无关[[37]](https://arxiv.org/abs/2112.05682)。
+标准注意力先算 KQ = K^T Q，形状是 [n_kv, n_tokens, n_head]，过 softmax 后再乘 V。KQ 要完整写进内存再读出来，这是它的内存瓶颈[[6]](https://arxiv.org/abs/2205.14135)。FlashAttention 把 Q、K、V 切成小块，用在线 softmax 一边累加一边修正归一化因子，KQ 矩阵从不完整写回主存[[35]](https://arxiv.org/abs/1805.02867)[[36]](https://arxiv.org/abs/2307.08691)。不用 GPU 共享内存的分块算法在 2021 年就有人证明过，注意力的额外内存可以降到和序列长度无关[[37]](https://arxiv.org/abs/2112.05682)。
 
 llama.cpp 在 2024 年加入了 ggml_flash_attn_ext 算子，CPU、CUDA、Metal 各有实现[[7]](https://github.com/ggml-org/llama.cpp/pull/5021)；2025 年起 -fa 的缺省值改成 auto，后端支持就开[[38]](https://github.com/ggml-org/llama.cpp/pull/15434)。build_attn_mha 里两条路径分得很清楚：开 FA 时一个 FLASH_ATTN 节点吃进 Q、K、V 和 mask；不开时是 MUL_MAT、SOFT_MAX、MUL_MAT 三步，KQ 是一个实实在在的中间张量[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-graph.cpp)。
 
@@ -207,7 +207,7 @@ c=16384 fa=off ub=512   566.02 MiB   nodes = 1129
 c=16384 fa=off ub=2048 2264.06 MiB   nodes = 1129
 ```
 
-## 6.4 auto 怎么决定开不开
+## 6.4 auto 模式的判定逻辑
 
 -fa 缺省是 auto。创建 context 时，llama.cpp 先按 FA 开建一张探测图，交给调度器分后端，再逐个检查 FLASH_ATTN 节点落在哪个设备上[[26]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-context.cpp)。只要有一层的 FA 节点和这一层的其余节点不在同一个设备，通常是因为那个后端不支持这个算子，日志会打出 not supported, set to disabled，整个 context 退回非 FA。纯 CPU 时 CPU 后端支持 FA，日志是 enabled。
 
@@ -215,7 +215,7 @@ c=16384 fa=off ub=2048 2264.06 MiB   nodes = 1129
 
 > 🔑 **本章要点**：非 FA 路径的 KQ 是 n_kv × ub × n_head × 4 B，随上下文线性涨，16k、ub=512 时 512 MiB。FA 只多一块 mask。logits 和 KQ 生命期不重叠，缓冲取两者中的大者，不是两者之和。
 
-# 第 7 章：调度器怎么切图
+# 第 7 章：调度器的切图机制
 
 ## 7.1 后端和调度器
 
@@ -280,7 +280,7 @@ GGML_CPU_DISABLE_FUSION=1  354.7 ± 6.6     71.0 ± 0.9
 
 我又交替各跑了 3 次 tg64，每次 2 轮：融合开 73.1、73.6、74.6 t/s，融合关 71.5、74.1、74.5 t/s，均值 73.8 对 73.4，差在噪声里。所以在这台 4 核机器上，融合省掉的 113 次读写对解码的收益不到 1%，第一次的 5% 是波动。原因也说得通：单 token 时一次 RMS_NORM 只处理 1024 个数，4 KB 的中间结果本来就在缓存里，省掉的写回几乎不花时间，节点数也没少，barrier 照样要过。
 
-## 8.3 怎么用这个结论
+## 8.3 结论的工程启示
 
 CPU 解码时的节点数和 barrier 数是实打实的开销，现有的这种融合动不了它。第 9 章的图复用省掉的是建图和分配，节点调度本身也省不掉。想进一步压解码延迟，方向是让每个节点更大、节点更少，比如更大的融合；调线程数、绑核这些放在 LCPP-10。
 
@@ -359,7 +359,7 @@ ggml_graph_dump_dot(gf, NULL, "toy.dot");
 
 > 🔑 **本章要点**：GGML_SCHED_DEBUG 配合 -v 看节点和 split，REALLOC 查重分配，REUSE_DISABLE 和 DISABLE_FUSION 做对照。小图用 ggml_graph_dump_dot 画，大图用文本统计。
 
-# 第 11 章：怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按场景选
 

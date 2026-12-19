@@ -18,7 +18,7 @@
 
 **📎 与系列其他文档的分工**：单个 server 的槽位、批处理和提示缓存见 [LCPP-14｜内部｜服务端：槽位、连续批处理和提示缓存](./14-server.md)，KV cache 的账本见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)，CPU 线程见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)，量化类型和文件大小见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)，mmproj 和图片 token 见 [LCPP-15｜内部｜多模态：mmproj、图片切块和音频](./15-multimodal.md)。这篇只讲一台机器上挂多个模型以后多出的调度和运维。
 
-# 第 1 章：为什么要 router
+# 第 1 章：router 模式的定位与边界
 
 ## 1.1 一个进程管路由，每个模型一个子进程
 
@@ -46,7 +46,7 @@ llama.cpp 的 router 选了最朴素的一种：每个模型独占一个进程�
 
 # 第 2 章：预设和配置优先级
 
-## 2.1 预设 INI 怎么合并
+## 2.1 预设 INI 的合并规则
 
 ![参数从哪来：两条覆盖链](assets/16-router-ops/fig-02.svg)
 
@@ -102,7 +102,7 @@ config.ini 写 ctx-size 8192、命令行不写 -c，KV 896 MiB。再加 LLAMA_AR
 
 读到配置文件时日志会打一行 using config file 加路径，排查“参数为什么不对”先看这一行。这份文件所有程序共用，llama-bench、llama-completion 也会读到，在共享机器上写进 /etc 之前要想清楚。
 
-## 2.4 改了预设怎么生效
+## 2.4 预设修改的生效方式
 
 改完 INI 不用重启 router。GET /models 带 ?reload=1 会重新读来源：正在运行的模型，来源里改了或删了就卸掉；没在运行的，按来源加进来或更新[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/README.md)。test_router.py 里有一条用例专门测这个，删掉 a、保留 b、加上 c，重载后列表里没有 a、有 b 和 c[[29]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/tests/unit/test_router.py)。
 
@@ -158,7 +158,7 @@ PR #21231 给 router 加了 --models-memory-margin，按设备内存自动卸载
 
 加载前，router 算每块设备的 available = total − external − held，减去 margin 还放不下这个模型的 min，就按 LRU 卸空闲的实例，直到放得下[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-models-sched.cpp)。held 是 router 按测量值给已加载实例记的账，不是实际占用。正在服务的模型不卸；把能卸的都卸了还放不下，日志打 loading anyway 照样加载，交给 --fit 自己压[[5]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/README.md)。复刻里 2 GiB 的设备、什么都没加载，C 预计差 1169 MiB，照样起了。
 
-## 4.2 余量在 GPU 上怎么起作用
+## 4.2 余量在 GPU 上的触发机制
 
 假想一块 6 GiB 的 GPU，外部程序占 512 MiB，三个模型每 20 秒来一个请求，min 取 fit 算的 -c 4096 三项之和：A 965、B 1521、C 2193 MiB。
 
@@ -204,7 +204,7 @@ min、max、effective 三份各带 n_ctx 和每块设备的 model、context、co
 
 -fitt 1024 时 Q8_0 单流直接开到训练长度 40960，KV 就要 4480 MiB；np 4 时开到 53248。0.6B 的模型在 8 GiB 的机器上，--fit 也会把内存吃掉一大半。这对单模型是好事，对多模型是坏事。
 
-## 5.2 多个模型时为什么抖
+## 5.2 多模型混跑时的抖动原因
 
 第一个模型独占设备时空闲多，--fit 挑大上下文；第二个进来时空闲少了，只拿到小上下文。复刻里 8 GiB 的假想 GPU、margin 512，三个模型 ABCABC 轮流来。不钉 -c 时第一个模型占 5031 MiB，后来的只拿到 2137 左右，同一个模型每次加载拿到的内存都不一样，结果加载 6 次、卸载 4 次，最后常驻 BC。每个模型钉 -c 4096，加载 3 次、卸载 0 次，三个都常驻。
 
@@ -297,7 +297,7 @@ vLLM 的 PagedAttention 走的是另一条路，把 KV 切成块按需分配，�
 | 仪表 | requests_processing、requests_deferred | 在跑和排队的请求数 |
 | 仪表 | n_busy_slots_per_decode | 每次 decode 平均几个槽在忙 |
 
-## 8.2 gauge 为什么并发一高就掉
+## 8.2 高并发下 gauge 读数下降的原因
 
 server_metrics 里有一个 bucket，请求结束时把它的生成步数和用时并进去，/metrics 抓一次就清零[[30]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-context.cpp)。predicted_tokens_seconds 等于 bucket 里的步数除以各请求用时之和，步数不算首 token[[9]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-common.h)。它算的是“完成的请求平均每个多快”，服务每秒出多少 token 要另算。
 
@@ -309,7 +309,7 @@ metrics_parse.py 按这个规则重放请求，速度取 [LCPP-14｜内部｜服
 
 Prometheus 的约定是计数器只增、重启归零，仪表可升可降[[33]](https://prometheus.io/docs/concepts/metric_types/)。llamacpp: 的计数器符合这个约定，rate() 算区间内每秒平均增量，进程重启造成的归零会自动修正[[34]](https://prometheus.io/docs/prometheus/latest/querying/functions/)。所以吞吐就用 rate(tokens_predicted_total[5m])，长请求多时把窗口拉长到请求时长以上。
 
-## 8.4 router 下怎么抓、告什么警
+## 8.4 router 模式下的抓取与告警规则
 
 router 上 /metrics 走的是 GET 转发，带 ?model= 交给子进程；转发前要是允许自动加载，会先把没加载的模型拉起来[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-models.cpp)。也就是说按模型列表逐个抓 /metrics，会把所有被卸掉的模型重新加载一遍，LRU 白做了。抓取地址要带 ?autoload=false，没加载的模型返回 400，抓取失败当作“不在线”处理就行[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tools/server/server-models.cpp)。
 
@@ -341,7 +341,7 @@ Kubernetes 把探针分成三种：liveness 失败会重启容器，readiness �
 
 > 🔑 **本章要点**：容器层用 /health，它不校验 key、睡眠时也返回 ok；router 下要按模型探活，探测请求会唤醒模型、刷新 LRU，冷门模型探得稀一点。
 
-# 第 10 章：怎么配与上线清单
+# 第 10 章：配置与上线清单
 
 ## 10.1 按场景配
 

@@ -86,7 +86,7 @@ samp_bench 对同一份 logits 每个配置跑 200 次取平均，数字包含�
 
 温度挪到最前，情况就变了。T 0.6 时分布变尖，min_p 只留 2 个；T 2.0 时分布摊平，同一条链留下 81 个。拆开看，T 2.0 时 top_p 单独会留下 69341 个候选，占词表的 46%，min_p 单独是 81 个。top-nσ 在任何温度下都是 6 个，因为阈值 max 减 n 倍 σ 和 logits 一起按 T 缩放，比较结果不变。
 
-## 3.3 我怎么用
+## 3.3 温度配置的实战做法
 
 想让输出更发散，我升温，同时保持温度在最后，再配 min_p 控制下限。温度放在截断前面，只有和 min_p 搭配才有意义，min_p 论文主要比较的也是高温下的表现；配 top_p 会一口气放进几万个长尾 token。--samplers 改顺序时，我会顺手看一眼日志里的 sampler chain，确认 temp-ext 的位置。
 
@@ -110,7 +110,7 @@ min_p 仍是 0.05。模型卡建议 MinP 0，但 generation_config.json 里只�
 
 ## 4.3 什么时候链尾是 greedy
 
-common 只在两种情况下把链尾换成 greedy：最后一个采样器是 temp 且温度为 0、动态温度范围为 0；或者最后一个是 top_k 且 k 为 1。另外要求 n_probs 为 0，要输出概率时仍走 dist[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/sampling.cpp)。改了 --samplers 顺序以后，温度为 0 不一定得到 greedy 链尾，这时 temp 本身只保留最大的那个，结果一样，但多算了前面的截断。
+common 只在两种情况下把链尾换成 greedy：最后一个采样器是 temp 且温度为 0、动态温度范围为 0；或者最后一个是 top_k 且 k 为 1。另外要求 n_probs 为 0，要输出概率时仍走 dist[[2]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/sampling.cpp)。改了 --samplers 顺序以后，如果 temp 不在链尾，温度为 0 也不会切换成 greedy 链尾，这时 temp 本身只保留最大的那个，结果一样，但多算了前面的截断。
 
 换 GGUF 以后采样行为变了，第一件事是看 sampler params。同一个模型，不同人转换的 GGUF 带不带 general.sampling.\* 不一样，不写参数时的行为也就不一样；要可复现，就把参数全部显式写在命令行上。
 
@@ -164,7 +164,7 @@ mirostat 的截断阈值是动态的，它把输出的平均惊奇度控制在�
 
 adaptive-p 是 2026 年加入的采样器，目标是让选中 token 的概率维持在 target 附近[[28]](https://github.com/ggml-org/llama.cpp/pull/17927)。它用指数移动平均跟踪最近选中 token 的概率，按 2 × target 减平均值算出本步的目标，再把每个候选的 logit 改成以目标概率为峰的形状，离目标越远越低，最后自己抽样。它和 dist、mirostat 一样负责选出 token，所以只有用户在 --samplers 里明确列出时才接到链尾，否则仍是 dist。
 
-## 6.4 这几种我怎么看
+## 6.4 三种动态采样器的取舍
 
 这三种采样器都想解决同一个问题：固定阈值在不同分布上表现不一致。min_p 和 top-nσ 用相对阈值解决了大半，代价只是扫一遍候选；mirostat 和 adaptive-p 则引入了跨步的状态，输出的行为取决于前面抽到了什么，排查问题时更难复现。我在上线配置里只用截断加温度这一类无状态的采样器，需要更有变化的输出时先调温度和 min_p，实在不够才试动态温度。
 
@@ -172,7 +172,7 @@ adaptive-p 是 2026 年加入的采样器，目标是让选中 token 的概率�
 
 # 第 7 章：GBNF 语法约束
 
-## 7.1 语法怎么约束采样
+## 7.1 语法约束采样的机制
 
 2023 年 llama.cpp 加入了基于语法的采样：用户写一份 GBNF，形式类似 BNF，采样时把不符合语法的 token 的 logit 设成负无穷[[10]](https://github.com/ggml-org/llama.cpp/pull/1773)。实现上，语法被编译成规则表，解析状态是若干个栈，每个栈表示一种可能的推导位置[[11]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-grammar.cpp)。每一步对每个候选 token 解码出 UTF-8 字符，逐个字符推进这些栈，推进不下去的 token 被拒绝；任何一个栈走空之前，EOS 也被禁掉。
 
@@ -258,7 +258,7 @@ common 在两种情况下会自动关掉它并打印警告：带语法约束，�
 
 多轮时，上一轮 assistant 回复里的 think 段被模板删掉，只留最终答案，141 个字符。这和 Qwen3 模型卡的要求一致：历史里不保留思考内容[[7]](https://huggingface.co/Qwen/Qwen3-0.6B)。带一个工具时变成 656 个字符，模板把工具的 JSON 签名写进 system，用 tools 和 tool_call 两组 XML 标签告诉模型怎么调用。
 
-## 10.3 为什么 --reasoning off 不生效
+## 10.3 --reasoning off 在 completion 中失效的原因
 
 我用 llama-completion -cnv -p "What is 2+3?" --verbose-prompt 看实际送进去的 token：151644 im_start、872 user、198 换行，接着是问题，151645 im_end，再是 im_start、77091 assistant 和换行，一共 15 个 token。加上 --reasoning off，还是 15 个，没有那个空的 think 块。
 
@@ -280,7 +280,7 @@ Qwen3 还支持软开关：在用户消息里写 /no_think，模型自己学会�
 
 > 🔑 **本章要点**：聊天模板是 GGUF 里的 jinja，completion 缺省不执行它，也不传 enable_thinking，所以 --reasoning off 不生效，关思考用 /no_think。enable_thinking=false 就是在 assistant 后放一个空 think 块。工具调用靠模板识别格式，再用触发词启用的惰性语法锁住参数。
 
-# 第 11 章：怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按场景选
 

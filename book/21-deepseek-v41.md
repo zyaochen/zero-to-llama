@@ -45,7 +45,7 @@ ln -s DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf \
 
 算出来三档骨干和模型卡差不到 0.01 GB，位宽和分配表表头写的 measured bpw 一致到小数点后四位。稠密权重 5.70 GB、token_embd 0.46 GB 三档完全一样，差别全在路由专家：114.56、132.07、149.06 GB。Engram 表算出来 110.59 GB，模型卡写 110.60，差的是四舍五入。
 
-| 档 | 骨干（推算） | 模型卡 | 位宽（推算 / 表头） | 其中路由专家 |
+| 档 | 骨干（推算） | 模型卡 | 位宽（推算对表头） | 其中路由专家 |
 |-|-|-|-|-|
 | IQ1_M | 120.72 GB | 120.72 GB | 1.7499 / 1.7499 | 114.56 GB |
 | IQ2_XXS | 138.23 GB | 138.24 GB | 2.0038 / 2.0038 | 132.07 GB |
@@ -106,7 +106,7 @@ MoE 部分沿用 DeepSeekMoE 的两条设计：把专家切得很细，激活其
 
 # 第 3 章：Engram 表留在磁盘，每个 token 只读几十行
 
-## 3.1 lazy 读取怎么生效
+## 3.1 lazy 读取的生效条件
 
 ![Engram 表留在磁盘，每个 token 只读几十行](assets/21-deepseek-v41/fig-03.svg)
 
@@ -139,7 +139,7 @@ mmap is not available, so tensor per_layer_token_embd.weight (size = ... MiB) is
 
 > 🔑 **本章要点**：Engram 表以 TENSOR_READ_LAZY 创建，-lzm auto 对大于 4 GiB 的张量懒读，设 MADV_RANDOM、不用 MAP_POPULATE、跳过 mlock。每个 token 读 48 行、约 6.9 KB，文件放 SSD。-lzm off、设备不支持 mmap、平台没有 mmap 时整张读进内存，-lm none 不影响懒读。
 
-# 第 4 章：IQ2_XXS 怎么存 2 bit，CPU 为什么算不快
+# 第 4 章：IQ2_XXS 的 2 bit 存储与 CPU 计算瓶颈
 
 ## 4.1 每 256 个权重 66 字节
 
@@ -299,7 +299,7 @@ DDR5 每通道 64 bit，每根内存条再分成两个独立的 32 bit 子通道
 
 ## 7.4 prefill 和 moe-cache 是另外两笔账
 
-prefill 吃的是另一侧。-ub 从缺省 512 调到 2048，25 层那套的 prefill 从 145 涨到 363 t/s，显存只多约 0.5 GB（社区实测）。README 给的 64K 配置 prefill 约 250 t/s，按这个速度喂满 64K 的提示大约要 262 秒，1M 要 70 分钟左右（推算）。长文档场景里，用户的等待主要花在 prefill 上，decode 的那几毫秒反倒次要。
+prefill 吃的是另一侧。-ub 从缺省 512 调到 2048，25 层那套的 prefill 从 145 涨到 363 t/s，显存只多约 0.5 GB（社区实测）。README 给的 64K 配置 prefill 约 250 t/s，按这个速度填满 64K 的提示大约要 262 秒，1M 要 70 分钟左右（推算）。长文档场景里，用户的等待主要花在 prefill 上，decode 的那几毫秒反倒次要。
 
 还有一个开关 --moe-cache-mib，缺省 0。它在显存里划一块缓存，存放内存层里最近反复用到的专家，打开以后会关掉流水线并行[[46]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/src/llama-moe-cache.h)[[21]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/arg.cpp)。96 GB 那套还剩约 9 GiB，理论上可以给它用，但我找不到公开的实测，就没写进命令。
 
@@ -341,7 +341,7 @@ AIME25 一共 30 题，原模型已经满分，量化掉的那部分能力在这
 
 PPL 上 unsloth 低一些，GSM8K 和 MMLU 两边差不到 1 分，这个差距在样本误差里。decode 差得明显，31.9 对 24.3。EVALS 没写原因，我也没法核实，只记下这是同一台机器、同一种放法的结果。
 
-## 8.4 我怎么选
+## 8.4 档位选择
 
 96 GB 卡我用 IQ2_XXS：前 25 层上卡，有社区实测可以对照。IQ2_XS 在 96 GB 上最多放 24 层，成绩没高，速度推算慢一点，没有理由换。24 GB 卡我也先选 IQ2_XXS；内存只有 128 GB 时换 IQ1_M，专家省下 17.5 GB，代价是 GPQA-D 掉 2.5 分。发布者成绩和社区速度两个来源方向一致，这是我选 GSQ-RCO 的理由。
 

@@ -90,7 +90,7 @@ behavior 标签下是分词、采样、语法、聊天模板、jinja、参数解
 
 本机 -L behavior -LE 'model|backend' 跑了 42 个测试，墙钟 78.5 秒，失败 1 个，ctest 返回码 8。最慢的两个都是 Python 驱动的：test-conversion-fp8 29.5 秒，test-jinja-py 28.8 秒，合起来就是 Label Time Summary 里 python behavior 的 58.3 秒。其余 38 个纯 behavior 测试加起来才 14.7 秒。
 
-## 3.2 test-tokenizers-ggml-vocabs 为什么失败
+## 3.2 test-tokenizers-ggml-vocabs 失败的原因
 
 失败的那个是 test-tokenizers-ggml-vocabs，3.62 秒就退出了。它的参数是 Hugging Face 上 ggml-org/vocabs 仓库的地址，脚本 test-tokenizers-repo.sh 用普通的 git clone 把仓库拉下来，再对里面每个词表跑分词测试[[21]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/tests/test-tokenizers-repo.sh)。本机没装 git-lfs，clone 下来的每个 .gguf 都只有 133 个字节左右，打开一看是三行文本，第一行以 version https://git-lfs 开头。
 
@@ -140,7 +140,7 @@ cd llama.cpp/build
 
 # 第 5 章：往融合内核里注入一个错
 
-## 5.1 RMS_NORM 加 MUL 为什么要融合
+## 5.1 RMS_NORM 加 MUL 融合的收益与条件
 
 RMSNorm 把一行除以它的均方根，再乘一个逐列的权重[[30]](https://arxiv.org/abs/1910.07467)。在 ggml 的计算图里这是两个节点：RMS_NORM 写出归一化的结果，MUL 再读回来乘权重。Qwen3 每层有注意力前和 FFN 前两处 norm，注意力里还对 q、k 各做一次 QK-Norm，后面紧跟 RoPE[[31]](https://arxiv.org/abs/2505.09388)[[32]](https://arxiv.org/abs/2104.09864)。0.6B 的 28 层算下来，一次前向要过一百多次这样的两步，每次都多写一遍、多读一遍中间结果。
 
@@ -181,7 +181,7 @@ done
 
 > 🔑 **本章要点**：RMS_NORM 加 MUL 融合是 CPU 后端的第一个融合。我在融合内核里注入了一个漏写尾部的错：单算子测试 61/61 和 143/143 全过，融合测试 27/45 和 240/248。
 
-# 第 6 章：单算子测试为什么看不见
+# 第 6 章：单算子测试漏过融合路径的原因
 
 ## 6.1 逐节点比对和整图比对
 
@@ -277,7 +277,7 @@ Hoefler 和 Belli 总结的基准测试规则里，最基本的几条是报告�
 
 ![同一 commit 的两份构建：llamafile sgemm 关和开](assets/19-test-contrib/fig-08.svg)
 
-算子快了，模型不一定快，最后还要看端到端。我拿同一个 commit 编两份：一份默认构建，一份加 -DGGML_LLAMAFILE=OFF 关掉 llamafile sgemm[[41]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/CMakeLists.txt)。sgemm 是 2024 年 4 月合并的，用手写的分块矩阵乘替换 ggml 在提示处理阶段的点积循环，那个 PR 报告 CPU 上提示处理快了不少[[13]](https://github.com/ggml-org/llama.cpp/pull/6414)。第 4 章说过，use_ref 打开时也会跳过它，所以它的正确性 test-backend-ops 一直在比。
+算子提速未必带来整模型提速，最后仍要看端到端。我拿同一个 commit 编两份：一份默认构建，一份加 -DGGML_LLAMAFILE=OFF 关掉 llamafile sgemm[[41]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/ggml/CMakeLists.txt)。sgemm 是 2024 年 4 月合并的，用手写的分块矩阵乘替换 ggml 在提示处理阶段的点积循环，那个 PR 报告 CPU 上提示处理快了不少[[13]](https://github.com/ggml-org/llama.cpp/pull/6414)。第 4 章说过，use_ref 打开时也会跳过它，所以它的正确性 test-backend-ops 一直在比。
 
 ```bash
 # bench_ab.sh：两份构建交替各两轮
@@ -299,7 +299,7 @@ Qwen3-0.6B Q8_0，4 线程，每个测试 -r 3。pp64 从 187 到 326 t/s，pp51
 
 提示处理的 1.74x 就不一样：开 sgemm 的 pp64 两轮是 317 和 335，第一轮标准差 31.6，有一定抖动，可两轮都远高于关 sgemm 的 187 左右。判断一个差异是不是真的，我看两条：轮间差是否小于两组之间的差，交替顺序换过来结论是否不变。满足这两条的写进 PR，不满足的要么多跑几轮，要么写明是噪声。
 
-## 9.3 两个 commit 怎么比
+## 9.3 两个 commit 的对比流程
 
 比较两个 commit 时不用自己写脚本。compare-llama-bench.py 是 2024 年 1 月加的，用 SQLite 当中间格式，按 build_commit 分组[[42]](https://github.com/ggml-org/llama.cpp/pull/4844)；一个月后又加了 compare-commits.sh，给两个 commit 依次 checkout、编译、跑分、入库，最后调用对比脚本[[43]](https://github.com/ggml-org/llama.cpp/pull/5521)[[44]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/scripts/compare-commits.sh)。用法是 compare-commits.sh 加两个 commit 再加工具名和参数，构建目录是 build-bench，测 CUDA 时在前面加 GGML_CUDA=1。
 

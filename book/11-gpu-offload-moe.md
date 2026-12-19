@@ -18,7 +18,7 @@
 
 **📎 与系列其他文档的分工**：本篇只讲单卡上的放置。decode 为什么受带宽限制见 [LCPP-02｜上手｜推理账本：带宽、算力和启动前算出速度上限](./02-ledger.md)；llama-bench 的用法和噪声见 [LCPP-03｜上手｜测量方法：llama-bench、PPL、KLD 和噪声](./03-bench-ppl.md)；GGUF 的张量表见 [LCPP-04｜内部｜GGUF：文件结构、元数据、加载方式和分卷](./04-gguf.md)；后端和调度器怎么选设备见 [LCPP-06｜内部｜后端与编译：CPU 变体、BLAS、repack 和 GPU 架构](./06-backends-build.md)；量化格式见 [LCPP-07｜内部｜量化：块结构、配方、imatrix 和用 KLD 选类型](./07-quantization.md)；KV cache 的大小见 [LCPP-08｜内部｜KV cache 与长上下文：账本、深度、量化、SWA 和上下文写满](./08-kv-context.md)；CPU 上的线程和 repack 见 [LCPP-10｜内部｜CPU 调优：线程、绑核、repack、加载方式和带宽上限](./10-cpu-tuning.md)。多卡和 RPC 放在 LCPP-12。
 
-# 第 1 章：-ngl 到底放了哪几层
+# 第 1 章：-ngl 的分层计数规则
 
 ## 1.1 从后往前数
 
@@ -93,7 +93,7 @@ LLM_FFN_EXPS_REGEX = "\\.ffn_(up|down|gate|gate_up)_(ch|)exps"
 
 > 🔑 **本章要点**：MoE 的显存大头是专家，Qwen3-30B-A3B 占 94.6%，-cmoe 后显卡只剩 1.1 GiB。给定一块卡，用 --budget-mib 倒推最小 -ncmoe，余量留 1 GiB 给计算缓冲。
 
-# 第 4 章：专家在主存时怎么算
+# 第 4 章：专家留在主存时的执行路径
 
 ## 4.1 批次满 32 个 token 才搬上卡
 
@@ -163,7 +163,7 @@ granite-1b 在 wiki 上：2× 时 layers 0.500，hot 0.694，oracle 0.737，LRU 
 
 > 🔑 **本章要点**：同样的槽位，逐专家的放法比按层放多接住近两成读取。槽位少于一个 token 的用量时动态缓存完全失效；1× 时 LRU 接住的正好是相邻 token 的重合部分，SLRU 落后很多。
 
-# 第 7 章：SLRU 为什么在 1× 时吃亏
+# 第 7 章：SLRU 在 1× 槽位下吃亏的原因
 
 ## 7.1 试用段和保护段
 
@@ -189,11 +189,11 @@ PR 讨论里作者也提到，槽位不到单 token 用量两倍时应该给警�
 
 ![用 wiki 的频次钉专家，换到代码上离上限最远](assets/11-gpu-offload-moe/fig-08.svg)
 
-静态钉专家要先统计频次，统计用的数据和线上请求不一定同分布。我用 wiki 的频次去钉生成代码和散文时的专家，--profile 指定频次来源，2× 槽位。代码上 hot 0.703，oracle 0.821，差 0.118，wiki 上统计的热专家到了代码上有一部分不热了；LRU 0.764、SLRU 0.783，反超 hot。散文和 wiki 接近，hot 0.696，oracle 0.746，只差 0.050，hot 仍比 LRU 和 SLRU 高 0.03 到 0.08。
+静态钉专家要先统计频次，离线统计用的数据和线上请求往往分布不同。我用 wiki 的频次去钉生成代码和散文时的专家，--profile 指定频次来源，2× 槽位。代码上 hot 0.703，oracle 0.821，差 0.118，wiki 上统计的热专家到了代码上有一部分不热了；LRU 0.764、SLRU 0.783，反超 hot。散文和 wiki 接近，hot 0.696，oracle 0.746，只差 0.050，hot 仍比 LRU 和 SLRU 高 0.03 到 0.08。
 
 LRU 和 SLRU 只看最近用过什么，不依赖事先的频次，领域越偏越占便宜。llama.cpp 选的是动态缓存，加上 -ot 做不到逐专家钉，这个选择在流量多变的服务上是对的。代码只有 256 个 token，这组数的噪声比 wiki 的 8192 个大，方向可信，具体差值不要外推。
 
-## 8.2 --moe-cache-mib 怎么分槽
+## 8.2 --moe-cache-mib 的分组与分槽规则
 
 ![--moe-cache-mib 按张量布局分组，槽位要按组算](assets/11-gpu-offload-moe/fig-09.svg)
 
@@ -215,7 +215,7 @@ LRU 和 SLRU 只看最近用过什么，不依赖事先的频次，领域越偏�
 
 # 第 9 章：--fit 和它看不见的内存
 
-## 9.1 fit 怎么定参数
+## 9.1 fit 自动定参的流程
 
 --fit 是 2025 年加的，缺省开着，作用是在加载前把用户没设的参数调到正好装进显存[[36]](https://github.com/ggml-org/llama.cpp/pull/16653)。它先按当前参数试算每块设备的显存，给每块卡留出余量，缺省 1024 MiB，--fit-target 可以按卡改[[37]](https://github.com/ggml-org/llama.cpp/pull/18679)。装不下时先缩上下文，最小到 --fit-ctx，缺省 4096；还装不下就动层：先试把全部专家留在主存，看稠密部分能不能放下，再从后往前填稠密层，最后把专家一层层放回卡上，放不下的部分溢出到下一块卡或主存[[12]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/fit.cpp)。
 
@@ -241,7 +241,7 @@ fit 只调用户没设的参数。-ngl 不是 auto、设了 -ts、写了任何 -
 
 ![纯 CPU 构建里，-cmoe 和 -ot 只是换了缓冲类型](assets/11-gpu-offload-moe/fig-12.svg)
 
-本机没有卡，这组实验只说明 -cmoe、-ncmoe 和 -ot 在纯 CPU 构建里怎么落地。llama-bench -p 128 -n 32 -t 4，每个配置三次重复，整组跑两轮。加载日志里，被 -ncmoe 99 覆盖的 q4_K 专家改成 CPU_REPACK，照样重排；q6_K 的 ffn_down 专家没有重排格式，改成普通 CPU。没有覆盖时这些张量本来也在 CPU_REPACK 和 CPU 里，所以覆盖规则在这里几乎是空操作。
+本机没有卡，这组实验只说明 -cmoe、-ncmoe 和 -ot 在纯 CPU 构建里的实际行为。llama-bench -p 128 -n 32 -t 4，每个配置三次重复，整组跑两轮。加载日志里，被 -ncmoe 99 覆盖的 q4_K 专家改成 CPU_REPACK，照样重排；q6_K 的 ffn_down 专家没有重排格式，改成普通 CPU。没有覆盖时这些张量本来也在 CPU_REPACK 和 CPU 里，所以覆盖规则在这里几乎是空操作。
 
 decode 两轮平均：granite-1b 缺省 87.3 t/s，-ncmoe 12 是 88.3，-ncmoe 99 是 88.5，-ot exps=CPU 是 91.7；3b 是 50.6、51.9、53.3 和 37.7。差别都在两轮波动以内。3b 的 -ot 第一轮 46.3、第二轮 29.1，是噪声；1b 缺省的 pp128 两轮是 409 和 271，同样不可比。test_offload.py 用一条宽松的断言核对：-ncmoe 99 和缺省的 decode 差别在一成以内。
 
@@ -257,7 +257,7 @@ decode 两轮平均：granite-1b 缺省 87.3 t/s，-ncmoe 12 是 88.3，-ncmoe 9
 
 > 🔑 **本章要点**：纯 CPU 构建里 -cmoe、-ncmoe、-ot 只改缓冲类型，q4_K 专家照样 repack，decode 差别在噪声内。有卡时的速度要在有卡的机器上加 -ngl all 重测。
 
-# 第 11 章：怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按参数选
 

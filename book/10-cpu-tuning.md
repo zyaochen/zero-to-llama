@@ -24,9 +24,9 @@
 
 调参之前我先跑一遍 cpu_probe.py。这台机器有 4 个逻辑 CPU，thread_siblings_list 分成 [0,1] 和 [2,3] 两组，也就是 2 个物理核各带 2 个超线程。NUMA 节点只有一个。THP 是 madvise，numa_balancing 是 0，RLIMIT_MEMLOCK 是 8192 KiB。指令集有 AVX2、AVX512F、AVX512_VNNI 和 AVX512VL。超线程共享一个核的执行单元和 L1、L2，矩阵乘这种吃满 SIMD 的负载，两个超线程加起来通常只比一个多一点[[14]](https://people.freebsd.org/~lstewart/articles/cpumemory.pdf)。
 
-云上的 vCPU 编号不一定连续。有的机器把 0 和 4 编成一对，有的把 0 和 1 编成一对，绑核掩码要按 thread_siblings_list 算，不能想当然写 0x3。cpu_probe 只取每组的第一个 CPU 拼掩码，这台是 0x5，测试里也覆盖了 0 和 4 成对的情况。
+云上的 vCPU 编号可能并不连续。有的机器把 0 和 4 编成一对，有的把 0 和 1 编成一对，绑核掩码要按 thread_siblings_list 算，不能想当然写 0x3。cpu_probe 只取每组的第一个 CPU 拼掩码，这台是 0x5，测试里也覆盖了 0 和 4 成对的情况。
 
-## 1.2 llama.cpp 怎么定缺省的 -t
+## 1.2 llama.cpp 缺省 -t 的计算规则
 
 cpuparams.n_threads 的缺省值来自 common_cpu_get_num_math。x86 Linux 上它遍历每个 CPU 的 thread_siblings，数有多少个不同的集合，就是物理核数；遇到大小核混合的 Intel 处理器还有一个分支，只数性能核[[1]](https://github.com/ggml-org/llama.cpp/blob/0ec4027/common/common.cpp)。所以这台机器上不写 -t 时是 2，不是 4。
 
@@ -54,7 +54,7 @@ CPU 后端按计算图逐个节点执行，每个节点的工作按行切给所�
 
 t 1 的三轮几乎一样，都在 152 到 153 之间；t 3 和 t 4 的 prefill 在两档之间跳，OpenMP 的 t 4 三轮是 499、382、405，自带线程池是 538、538、408。我的判断是线程落在哪几个超线程上每次不一样，两个线程挤一个物理核的那轮就慢。所以测 t 3、t 4 时只跑一轮很容易得出相反的结论。
 
-## 2.3 两种构建怎么选
+## 2.3 两种线程池构建的取舍
 
 两种构建在 decode 上几乎一样，t 4 时 OpenMP 75.1，自带线程池 72.3；prefill 在 t 4 时自带线程池快一些，495 对 429，但三轮里有一轮掉回 408，和 OpenMP 的好轮次差不多。自带线程池的 barrier 在 2024 年专门为线程多的机器改过一次[[20]](https://github.com/ggml-org/llama.cpp/pull/9598)，现在源码里 n_barrier 和 n_barrier_passed 各占一个缓存行，减少核多时的争用；4 个线程时这点差别看不出来。
 
@@ -186,7 +186,7 @@ Q6_K 没有 repack，前两档走的都是 tiled，结果一样；关掉 tiled �
 
 decode 只有一行，不够 tiled 的门槛，Q4_K 和 Q6_K 三档走的都是 vec_dot。Q6_K 的 tg16 三档是 50.5、56.6、62.8，路径完全一样却差了两成，这就是这组实验的噪声量级，看 tg 的差别时要拿它打折扣。Q4_0 不一样，repack 的 tg16 是 83.5，另外两档 66 和 67，因为 repack 有专门的单行 gemv，decode 也受益。
 
-> 🔑 **本章要点**：tiled 收 K 系列和多数 IQ 类型，至少 8 行才启用，被 repack 过的权重不进。Q4_K 在 8 行时 repack 快，32 行以上 tiled 快；vec_dot 不随行数涨，是最慢的兜底。
+> 🔑 **本章要点**：tiled 收 K 系列和多数 IQ 类型，至少 8 行才启用，被 repack 过的权重不进。Q4_K 在 8 行时 repack 快，32 行以上 tiled 快；vec_dot 不随行数涨，是最慢的回退路径。
 
 # 第 8 章：邻居
 
@@ -206,7 +206,7 @@ decode 只有一行，不够 tiled 的门槛，Q4_K 和 Q6_K 三档走的都是 
 
 这种干扰调线程数也躲不开，只能换机器或者把推理和吃带宽的任务分到不同的 NUMA 节点上。我在容器里部署时会先看同一台宿主机上有没有数据处理一类的任务，再决定 decode 的预期。
 
-## 8.3 怎么发现邻居
+## 8.3 排查邻居干扰的方法
 
 邻居的影响不会出现在 llama.cpp 的日志里，只表现为速度不稳。我的办法是在服务旁边定时跑一个很短的 llama-bench，-p 0 -n 16，记下 tg，和上线前在同一台机器上测的基线比。掉到基线的一半以下，多半是有进程在抢推理线程的 CPU；掉两三成而 prefill 不怎么动，多半是带宽被抢。
 
@@ -278,7 +278,7 @@ mlock 锁住的页不会被换出，受 RLIMIT_MEMLOCK 限制[[35]](https://man7
 
 > 🔑 **本章要点**：缺省 mmap 最快，多进程共享页缓存；dio 在 fuse 上慢四五倍。mlock 失败只警告，要看日志。THP 管不到 mmap 的文件页，小模型上大页没有可测的收益。单节点机器上 --numa 是空操作。
 
-# 第 11 章：怎么选与上线清单
+# 第 11 章：场景选型与上线清单
 
 ## 11.1 按参数选
 
